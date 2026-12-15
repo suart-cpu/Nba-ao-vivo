@@ -720,6 +720,10 @@ function showView(name) {
   ['games', 'standings', 'leaders', 'injuries', 'news', 'game'].forEach((v) => {
     $(`#view-${v}`).classList.toggle('hidden', v !== name);
   });
+  // Na tela do jogo, some a barra principal (Jogos, Tabela, Estatísticas,
+  // Desfalques, Notícias): fica só o jogo aberto e as abas dele. Ao voltar
+  // pros jogos (ou pra qualquer outra seção), a barra reaparece.
+  $('#mainTabs').classList.toggle('hidden', name === 'game');
   document.querySelectorAll('#mainTabs button').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === name);
   });
@@ -777,3 +781,36 @@ document.addEventListener('visibilitychange', () => {
 
 loadGames();
 startPolling();
+
+/* Presença silenciosa: avisa o servidor que este navegador está com o
+ * site aberto, para o admin ver quantos estão online. Não mostra nada
+ * na tela e não manda nenhum dado pessoal — só um ID aleatório gerado
+ * aqui e guardado neste navegador. */
+(function presencePing() {
+  let visitorId = '';
+  try {
+    visitorId = localStorage.getItem('nba-visitor-id') || '';
+    if (!visitorId) {
+      visitorId = (window.crypto?.randomUUID
+        ? window.crypto.randomUUID()
+        : `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`)
+        .replace(/[^A-Za-z0-9_-]/g, '');
+      localStorage.setItem('nba-visitor-id', visitorId);
+    }
+  } catch {
+    // Sem localStorage (aba anônima etc.): usa um ID só desta visita.
+    visitorId = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  }
+  const ping = () => {
+    if (document.hidden) return;
+    fetch('/api/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: visitorId }),
+      keepalive: true,
+    }).catch(() => { /* presença é opcional: nunca quebra o site */ });
+  };
+  ping();
+  setInterval(ping, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+}());
