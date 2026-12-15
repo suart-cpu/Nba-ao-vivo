@@ -2,7 +2,8 @@
 
 /*
  * NBA Ao Vivo — servidor único (Express).
- * Serve o front-end estático (pasta public/) e rotas /api/* que buscam
+ * Serve o front-end estático (index.html, styles.css e app.js na raiz,
+ * sem pasta public/ — mais fácil de subir pelo celular) e rotas /api/* que buscam
  * os dados públicos da ESPN com cache curto, para vários amigos poderem
  * acessar ao mesmo tempo sem estourar limite de requisições.
  * Sem banco de dados e sem nenhuma chave/senha.
@@ -19,7 +20,14 @@ const ESPN_V2 = 'https://site.web.api.espn.com/apis/v2/sports/basketball/nba';
 const ESPN_COMMON = 'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba';
 
 app.disable('x-powered-by');
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
+// Front-end na raiz do repositório (sem pasta public/): só estes três
+// arquivos são servidos, nada mais do repositório fica público.
+for (const arquivo of ['index.html', 'styles.css', 'app.js']) {
+  app.get('/' + arquivo, (req, res) => {
+    res.set('Cache-Control', 'public, max-age=3600');
+    res.sendFile(path.join(__dirname, arquivo));
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* Cache curto + junção de requisições iguais ao mesmo tempo           */
@@ -624,7 +632,7 @@ app.get('/api/injuries', async (req, res) => {
 
 // Qualquer outra rota devolve a página principal (site de página única).
 app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.sendFile(path.join(__dirname, 'index.html'));
 });
 
 app.listen(PORT, () => {
