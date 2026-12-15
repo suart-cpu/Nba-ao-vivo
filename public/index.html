@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="description" content="NBA Ao Vivo: jogos ao vivo, estatísticas, tabela, notícias e desfalques, atualizando sozinho." />
+  <title>NBA Ao Vivo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='46' fill='%23e86a17'/%3E%3Cpath d='M4 50h92M50 4v92M18 18c18 18 18 46 0 64M82 18c-18 18-18 46 0 64' stroke='%23111' stroke-width='5' fill='none'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="ball" aria-hidden="true"></span>
+      <div>
+        <strong>NBA Ao Vivo</strong>
+        <small id="updatedAt">carregando…</small>
+      </div>
+    </div>
+    <span class="live-dot" id="liveDot" title="Atualização automática a cada 3 segundos"></span>
+  </header>
+
+  <nav class="tabs" id="mainTabs" aria-label="Seções">
+    <button data-tab="games" class="active">Jogos</button>
+    <button data-tab="standings">Tabela</button>
+    <button data-tab="leaders">Estatísticas</button>
+    <button data-tab="injuries">Desfalques</button>
+    <button data-tab="news">Notícias</button>
+  </nav>
+
+  <main id="app">
+    <section id="view-games" class="view">
+      <div class="date-nav">
+        <button id="prevDay" aria-label="Dia anterior">‹</button>
+        <div class="date-label">
+          <strong id="dateTitle">Hoje</strong>
+          <small id="dateSubtitle"></small>
+        </div>
+        <button id="nextDay" aria-label="Próximo dia">›</button>
+      </div>
+      <div class="day-shortcuts">
+        <button data-offset="-1">Ontem</button>
+        <button data-offset="0" class="active">Hoje</button>
+        <button data-offset="1">Amanhã</button>
+      </div>
+      <div id="gamesList" class="games-list">
+        <p class="empty">Buscando os jogos…</p>
+      </div>
+    </section>
+
+    <section id="view-standings" class="view hidden">
+      <div id="standingsBox"><p class="empty">Buscando a tabela…</p></div>
+    </section>
+
+    <section id="view-leaders" class="view hidden">
+      <div id="leadersBox"><p class="empty">Buscando os líderes…</p></div>
+    </section>
+
+    <section id="view-injuries" class="view hidden">
+      <input id="injurySearch" class="search" type="search" placeholder="Buscar jogador ou time…" />
+      <div id="injuriesBox"><p class="empty">Buscando os desfalques…</p></div>
+    </section>
+
+    <section id="view-news" class="view hidden">
+      <div id="newsBox"><p class="empty">Buscando as notícias…</p></div>
+    </section>
+
+    <section id="view-game" class="view hidden">
+      <button id="backToGames" class="back">‹ Voltar pros jogos</button>
+      <div id="gameDetail"><p class="empty">Buscando o jogo…</p></div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Dados públicos da ESPN, atualizados automaticamente. Site feito pra acompanhar a NBA com os amigos — sem palpites nem odds de aposta.</p>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
