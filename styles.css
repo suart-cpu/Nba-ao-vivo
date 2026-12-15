@@ -322,3 +322,43 @@ footer {
   .scoreboard-team img { width: 60px; height: 60px; }
   .tabs { top: 58px; }
 }
+
+/* Topo do jogo estilo Sofascore: relógio vermelho e tempos pedidos (TO) */
+.clock-live { color: var(--red); font-size: 17px; }
+.timeouts-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 12px;
+}
+.timeouts { display: flex; align-items: center; gap: 3px; }
+.to-label { color: var(--muted); font-size: 11px; font-weight: 800; margin: 0 4px; }
+.to-bar {
+  width: 16px; height: 5px; border-radius: 3px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.to-bar.on { background: var(--green); border-color: var(--green); }
+
+/* Quadra vista de cima */
+.court-card { padding: 12px; }
+.court-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-weight: 800; margin-bottom: 10px;
+}
+.court-head img { width: 26px; height: 26px; object-fit: contain; vertical-align: middle; }
+.court { width: 100%; height: auto; display: block; border-radius: 14px; }
+.court-player { stroke: #fff; stroke-width: 3; }
+.court-jersey {
+  fill: #fff; font-size: 26px; font-weight: 900;
+  paint-order: stroke; stroke: rgba(0,0,0,.55); stroke-width: 4;
+}
+.court-ball { fill: #e86a17; stroke: #111; stroke-width: 3; }
+.court-name {
+  fill: #fff; font-size: 25px; font-weight: 800;
+  paint-order: stroke; stroke: rgba(0,0,0,.75); stroke-width: 6;
+}
+
+/* Parciais Q1-Q4 estilo print */
+.partials th, .partials td { text-align: center; font-size: 16px; padding: 10px 6px; }
+.partials .partial-team { text-align: left; font-weight: 700; white-space: nowrap; }
+.partials .partial-team img { width: 24px; height: 24px; object-fit: contain; vertical-align: middle; }
+.partials .partial-total { font-weight: 900; }
+.partials .current-period { color: var(--red); font-weight: 800; }

@@ -5,7 +5,11 @@
  * de um jogo ao vivo/pré-jogo, sem precisar clicar em nada. */
 
 const $ = (sel) => document.querySelector(sel);
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+// Se algum valor vier como objeto { value, displayValue } (placar da ESPN),
+// mostra o número, nunca "[object Object]".
+const esc = (v) => String(
+  v && typeof v === 'object' ? (v.displayValue ?? v.value ?? '') : (v ?? ''),
+).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
@@ -304,6 +308,24 @@ function ratingBadge(rating) {
 
 const POSITION_PT = { PG: 'Armador', SG: 'Ala-armador', SF: 'Ala', PF: 'Ala-pivô', C: 'Pivô', G: 'Armador', F: 'Ala' };
 
+function timeoutBars(team, side) {
+  if (team.timeoutsRemaining == null) return '';
+  const remaining = Math.max(0, Math.min(7, Number(team.timeoutsRemaining) || 0));
+  const bars = Array.from({ length: 7 }, (_, i) =>
+    `<span class="to-bar ${i < remaining ? 'on' : ''}"></span>`).join('');
+  return `<div class="timeouts ${side}">${side === 'left' ? '<span class="to-label">TO</span>' : ''}${bars}${side === 'right' ? '<span class="to-label">TO</span>' : ''}</div>`;
+}
+
+function scoreboardClock(g) {
+  const s = g.status;
+  if (s.state === 'in') {
+    const period = s.period > 4 ? `Pror.${s.period - 4}` : `Q${s.period}`;
+    return `<span class="clock-live">${esc(s.clock)} ${period}</span>`;
+  }
+  if (s.state === 'post') return 'Encerrado';
+  return formatDateTime(g.date);
+}
+
 function renderGameDetail() {
   const d = state.gameDetail;
   if (!d) return;
@@ -320,17 +342,22 @@ function renderGameDetail() {
       <div class="scoreboard-teams">
         <div class="scoreboard-team">
           <img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" />
-          <strong>${esc(g.away.name)}</strong><small>${esc(g.away.record)}</small>
+          <strong>${esc(g.away.short || g.away.name)}</strong><small>${esc(g.away.record)}</small>
         </div>
         <div>
           <div class="big-score">${g.status.state === 'pre' ? 'x' : `${esc(g.away.score)} - ${esc(g.home.score)}`}</div>
-          <div class="score-status ${live ? 'live' : ''}">${gameStatusText(g)}</div>
+          <div class="score-status ${live ? 'live' : ''}">${scoreboardClock(g)}</div>
         </div>
         <div class="scoreboard-team">
           <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" />
-          <strong>${esc(g.home.name)}</strong><small>${esc(g.home.record)}</small>
+          <strong>@ ${esc(g.home.short || g.home.name)}</strong><small>${esc(g.home.record)}</small>
         </div>
       </div>
+      ${g.status.state !== 'pre' ? `<div class="timeouts-row">
+        ${timeoutBars(g.away, 'left')}
+        <span class="muted small">${g.away.fouls != null && g.home.fouls != null ? `faltas no quarto: ${esc(g.away.fouls)} - ${esc(g.home.fouls)}` : ''}</span>
+        ${timeoutBars(g.home, 'right')}
+      </div>` : ''}
       ${g.venue || g.broadcasts.length ? `<div class="muted small" style="margin-top:10px">${esc([g.venue, g.broadcasts.join(' · ')].filter(Boolean).join(' · '))}</div>` : ''}
     </div>
     <nav class="game-tabs">
@@ -357,15 +384,116 @@ function renderGameTab() {
 }
 
 function linescoreTable(g) {
-  const periods = Math.max(g.away.linescores.length, g.home.linescores.length);
+  const periods = Math.max(g.away.linescores.length, g.home.linescores.length, g.status.state === 'pre' ? 0 : 4);
   if (!periods) return '';
-  const head = Array.from({ length: periods }, (_, i) => `<th>${i < 4 ? `${i + 1}º` : `Pror.${i - 3}`}</th>`).join('');
-  const row = (team) => `<tr><td><span class="standing-team"><img src="${esc(team.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(team.abbr)}</span></td>
-    ${Array.from({ length: periods }, (_, i) => `<td>${esc(team.linescores[i] ?? '-')}</td>`).join('')}
-    <td><strong>${esc(team.score)}</strong></td></tr>`;
-  return `<div class="card"><h3>Parciais</h3><div class="table-wrap"><table>
-    <thead><tr><th>Time</th>${head}<th>Total</th></tr></thead>
+  const current = g.status.state === 'in' ? g.status.period : 0;
+  const head = Array.from({ length: periods }, (_, i) =>
+    `<th class="${i + 1 === current ? 'current-period' : ''}">${i < 4 ? `Q${i + 1}` : `Pror.${i - 3}`}</th>`).join('');
+  const row = (team) => `<tr>
+    <td class="partial-team"><img src="${esc(team.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(team.abbr)}</td>
+    ${Array.from({ length: periods }, (_, i) =>
+      `<td class="${i + 1 === current ? 'current-period' : ''}">${esc(team.linescores[i] ?? '-')}</td>`).join('')}
+    <td class="partial-total">${esc(team.score)}</td></tr>`;
+  return `<div class="card partials-card"><div class="table-wrap"><table class="partials">
+    <thead><tr><th></th>${head}<th>Total</th></tr></thead>
     <tbody>${row(g.away)}${row(g.home)}</tbody></table></div></div>`;
+}
+
+/* Quadra vista de cima com os jogadores em quadra.
+ * A ESPN não fornece rastreamento dos jogadores: as posições são
+ * ilustrativas, por função (armador, alas, pivô). O que é dado real é o
+ * local do último lance (coordenada da ESPN): a bola e o nome de quem
+ * fez o lance ficam nesse ponto. */
+const POSITION_ORDER = { PG: 0, G: 1, SG: 2, SF: 3, F: 4, PF: 5, C: 6 };
+const COURT_SPOTS_LEFT = [
+  [310, 250], // armador, no topo
+  [185, 80], // ala-armador, canto
+  [185, 420], // ala, outro canto
+  [120, 345], // ala-pivô, perto do garrafão
+  [105, 175], // pivô, do outro lado do garrafão
+];
+
+function courtPlayers(players, team, side, lastPlay) {
+  const ordered = [...players]
+    .sort((a, b) => (POSITION_ORDER[a.position] ?? 4) - (POSITION_ORDER[b.position] ?? 4))
+    .slice(0, 5);
+  return ordered.map((p, i) => {
+    let [x, y] = COURT_SPOTS_LEFT[i] || [250, 250];
+    if (side === 'right') x = 940 - x;
+    const isLast = lastPlay && lastPlay.playerId && lastPlay.playerId === p.id && lastPlay.coordinate;
+    if (isLast) {
+      // Coordenada real do último lance: x da ESPN é a largura (0-50),
+      // y é a distância da linha de fundo da cesta atacada.
+      const cy = Math.max(35, Math.min(465, (lastPlay.coordinate.x / 50) * 500));
+      const dist = Math.max(25, Math.min(445, lastPlay.coordinate.y * 10));
+      x = side === 'left' ? dist : 940 - dist;
+      y = cy;
+    }
+    const label = isLast && lastPlay.playerName
+      ? `<text class="court-name" x="${x}" y="${y + 48}" text-anchor="middle">${esc(lastPlay.playerName)}</text>
+         <circle class="court-ball" cx="${x + 24}" cy="${y + 16}" r="11" />`
+      : '';
+    return `<g>
+      <circle class="court-player" cx="${x}" cy="${y}" r="27" fill="${esc(team.color || '#888')}" />
+      <text class="court-jersey" x="${x}" y="${y + 8}" text-anchor="middle">${esc(p.jersey || '')}</text>
+      ${label}
+    </g>`;
+  }).join('');
+}
+
+function courtCard(d) {
+  const g = d.game;
+  const court = d.court || {};
+  const away = court.away || [];
+  const home = court.home || [];
+  if (g.status.state === 'pre' || (!away.length && !home.length)) return '';
+  const lastPlay = court.lastPlay;
+  // Se quem fez o último lance não está entre os em quadra, marca só a bola.
+  const lastInCourt = lastPlay && [...away, ...home].some((p) => p.id === lastPlay.playerId);
+  let ballOnly = '';
+  if (lastPlay?.coordinate && !lastInCourt) {
+    const side = lastPlay.teamId === g.home.id ? 'right' : 'left';
+    const cy = Math.max(35, Math.min(465, (lastPlay.coordinate.x / 50) * 500));
+    const dist = Math.max(25, Math.min(445, lastPlay.coordinate.y * 10));
+    const cx = side === 'left' ? dist : 940 - dist;
+    ballOnly = `<circle class="court-ball" cx="${cx}" cy="${cy}" r="13" />
+      ${lastPlay.playerName ? `<text class="court-name" x="${cx}" y="${cy + 42}" text-anchor="middle">${esc(lastPlay.playerName)}</text>` : ''}`;
+  }
+  return `<div class="card court-card">
+    <div class="court-head">
+      <span><img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(g.away.abbr)}</span>
+      <span class="muted small">em quadra agora</span>
+      <span>${esc(g.home.abbr)} <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" /></span>
+    </div>
+    <svg class="court" viewBox="0 0 940 500" role="img" aria-label="Quadra com os jogadores em quadra">
+      <defs>
+        <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#e8c39a" /><stop offset=".5" stop-color="#dfae7d" /><stop offset="1" stop-color="#e8c39a" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="936" height="496" rx="14" fill="url(#wood)" stroke="#8a5a33" stroke-width="4" />
+      <g fill="none" stroke="#ffffff" stroke-width="4" opacity=".9">
+        <line x1="470" y1="4" x2="470" y2="496" />
+        <circle cx="470" cy="250" r="60" />
+        <rect x="4" y="170" width="190" height="160" fill="#2b5ea7" opacity=".85" />
+        <rect x="746" y="170" width="190" height="160" fill="#2b5ea7" opacity=".85" />
+        <circle cx="194" cy="250" r="60" />
+        <circle cx="746" cy="250" r="60" />
+        <path d="M4 30 L140 30 A237 237 0 0 1 140 470 L4 470" />
+        <path d="M936 30 L800 30 A237 237 0 0 0 800 470 L936 470" />
+      </g>
+      <g stroke="#333" stroke-width="5">
+        <line x1="40" y1="220" x2="40" y2="280" /><line x1="900" y1="220" x2="900" y2="280" />
+      </g>
+      <circle cx="58" cy="250" r="13" fill="none" stroke="#d35400" stroke-width="5" />
+      <circle cx="882" cy="250" r="13" fill="none" stroke="#d35400" stroke-width="5" />
+      ${courtPlayers(away, g.away, 'left', lastPlay)}
+      ${courtPlayers(home, g.home, 'right', lastPlay)}
+      ${ballOnly}
+    </svg>
+    ${lastPlay?.text ? `<p class="muted small" style="margin:8px 0 0">Último lance (${lastPlay.period > 4 ? `Pror.${lastPlay.period - 4}` : `Q${lastPlay.period}`} ${esc(lastPlay.clock)}): ${esc(lastPlay.text)}</p>` : ''}
+    <p class="muted small" style="margin:4px 0 0">Posições ilustrativas por função — a ESPN não rastreia os jogadores. A bola marca onde foi o último lance.</p>
+  </div>`;
 }
 
 function miniGames(title, games, teamName) {
@@ -391,6 +519,7 @@ function renderGameDetails() {
   })).filter((x) => x.players.length);
 
   return `
+    ${courtCard(d)}
     ${linescoreTable(g)}
     ${starters.length ? `<div class="card"><h3>Titulares</h3>
       ${starters.map((s) => `<p style="margin:6px 0"><strong>${esc(s.team.abbr)}:</strong>

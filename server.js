@@ -2,13 +2,14 @@
 
 /*
  * NBA Ao Vivo — servidor único (Express).
- * Serve o front-end estático (index.html, styles.css e app.js na raiz,
- * sem pasta public/ — mais fácil de subir pelo celular) e rotas /api/* que buscam
- * os dados públicos da ESPN com cache curto, para vários amigos poderem
- * acessar ao mesmo tempo sem estourar limite de requisições.
- * Sem banco de dados e sem nenhuma chave/senha.
+ * Serve o front-end estático (index.html, styles.css e app.js na raiz
+ * do repositório ou na pasta public/, os dois jeitos funcionam) e rotas
+ * /api/* que buscam os dados públicos da ESPN com cache curto, para
+ * vários amigos poderem acessar ao mesmo tempo sem estourar limite de
+ * requisições. Sem banco de dados e sem nenhuma chave/senha.
  */
 
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 
@@ -20,14 +21,19 @@ const ESPN_V2 = 'https://site.web.api.espn.com/apis/v2/sports/basketball/nba';
 const ESPN_COMMON = 'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba';
 
 app.disable('x-powered-by');
-// Front-end na raiz do repositório (sem pasta public/): só estes três
-// arquivos são servidos, nada mais do repositório fica público.
+// Front-end na raiz do repositório (sem pasta) ou na pasta public/:
+// os dois jeitos funcionam, para facilitar subir pelo celular.
 for (const arquivo of ['index.html', 'styles.css', 'app.js']) {
-  app.get('/' + arquivo, (req, res) => {
+  app.get('/' + arquivo, (req, res, next) => {
+    const naRaiz = path.join(__dirname, arquivo);
+    const naPublic = path.join(__dirname, 'public', arquivo);
+    const alvo = fs.existsSync(naRaiz) ? naRaiz : (fs.existsSync(naPublic) ? naPublic : null);
+    if (!alvo) return next();
     res.set('Cache-Control', 'public, max-age=3600');
-    res.sendFile(path.join(__dirname, arquivo));
+    res.sendFile(alvo);
   });
 }
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 
 /* ------------------------------------------------------------------ */
 /* Cache curto + junção de requisições iguais ao mesmo tempo           */
@@ -81,8 +87,18 @@ const TTL = {
 /* Ajudantes                                                           */
 /* ------------------------------------------------------------------ */
 const num = (v) => {
-  const n = parseFloat(String(v ?? '').replace(',', '.'));
+  // Na ESPN o placar às vezes vem como objeto { value, displayValue }
+  // (calendário do time e confrontos) e às vezes como texto (placar ao vivo).
+  const bruto = v && typeof v === 'object' ? (v.value ?? v.displayValue) : v;
+  const n = parseFloat(String(bruto ?? '').replace(',', '.'));
   return Number.isFinite(n) ? n : 0;
+};
+
+// Placar sempre como texto simples, nunca como objeto.
+const scoreText = (v) => {
+  if (v == null) return '';
+  if (typeof v === 'object') return String(v.displayValue ?? v.value ?? '');
+  return String(v);
 };
 
 function teamOf(competitor) {
@@ -94,28 +110,37 @@ function teamOf(competitor) {
     abbr: t.abbreviation || '',
     logo: t.logo || t.logos?.[0]?.href || '',
     color: t.color ? `#${t.color}` : '#888',
-    score: competitor?.score ?? '',
+    score: scoreText(competitor?.score),
     record: competitor?.records?.find((r) => r.type === 'total')?.summary || competitor?.records?.[0]?.summary || '',
     homeAway: competitor?.homeAway || '',
     winner: Boolean(competitor?.winner),
-    linescores: (competitor?.linescores || []).map((l) => l.value ?? l.displayValue ?? ''),
+    timeoutsRemaining: competitor?.timeoutsRemaining ?? null,
+    timeoutsUsed: competitor?.timeoutsUsed ?? null,
+    fouls: competitor?.fouls?.teamFoulsCurrent ?? null,
+    possession: Boolean(competitor?.possession),
+    linescores: (competitor?.linescores || []).map((l) => scoreText(l?.value ?? l?.displayValue ?? l ?? '')),
   };
 }
 
 function statusOf(event) {
-  const s = event?.status || event?.competitions?.[0]?.status || {};
+  // Formatos da ESPN: status.type.state (placar/calendário) ou
+  // statusType.state + status como texto (confrontos da temporada).
+  const s = event?.statusType
+    || event?.competitions?.[0]?.status
+    || (typeof event?.status === 'object' ? event.status : {});
   return {
-    state: s.type?.state || 'pre', // pre | in | post
-    detail: s.type?.shortDetail || s.type?.detail || '',
+    state: s.type?.state || s.state || (typeof event?.status === 'string' ? event.status : 'pre'), // pre | in | post
+    detail: s.type?.shortDetail || s.type?.detail || s.shortDetail || s.detail || '',
     period: s.period || 0,
     clock: s.displayClock || '',
-    completed: Boolean(s.type?.completed),
+    completed: Boolean(s.type?.completed ?? s.completed),
   };
 }
 
 function gameOf(event) {
   const comp = event?.competitions?.[0] || {};
-  const competitors = comp.competitors || [];
+  // Nos confrontos da temporada os times vêm direto no evento, sem competitions.
+  const competitors = comp.competitors || event?.competitors || [];
   const home = competitors.find((c) => c.homeAway === 'home') || competitors[0];
   const away = competitors.find((c) => c.homeAway === 'away') || competitors[1];
   return {
@@ -131,7 +156,7 @@ function gameOf(event) {
 }
 
 // Remove qualquer notícia de aposta/palpite/odds da lista.
-const BETTING_WORDS = /\b(odds?|aposta|apostas|palpite|palpites|over\/under|spread|handicap|betting|parlay|moneyline)\b/i;
+const BETTING_WORDS = /\b(odds?|aposta|apostas|palpite|palpites|over\/under|spread|handicap|betting|bets?|wagers?|parlay|moneyline)\b/i;
 function cleanNews(articles) {
   return (articles || [])
     .filter((a) => a && a.headline && !BETTING_WORDS.test(`${a.headline} ${a.description || ''}`))
@@ -142,6 +167,65 @@ function cleanNews(articles) {
       image: a.images?.[0]?.url || '',
       link: a.links?.web?.href || a.links?.mobile?.href || '',
     }));
+}
+
+/* Tradução automática dos títulos de notícia em inglês para português.
+ * As notícias dos times dentro do jogo vêm da ESPN dos EUA (em inglês);
+ * a aba Notícias já vem em português da ESPN Brasil. Aqui só o título é
+ * traduzido, o link continua o original. Se a tradução falhar, mostra o
+ * título original. Resultado fica em cache para não traduzir de novo a
+ * cada atualização de 3 segundos. */
+const translationCache = new Map(); // título -> { text, expiresAt }
+
+async function translateHeadline(text) {
+  const original = String(text || '').trim();
+  if (!original) return original;
+  const hit = translationCache.get(original);
+  if (hit && hit.expiresAt > Date.now()) return hit.text;
+  // Até 2 tentativas: o serviço gratuito às vezes limita chamadas seguidas.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const url = 'https://translate.googleapis.com/translate_a/single'
+        + `?client=gtx&sl=en&tl=pt-BR&dt=t&q=${encodeURIComponent(original)}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      let data;
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+            Accept: 'application/json',
+          },
+        });
+        if (!res.ok) throw new Error(`Tradução respondeu ${res.status}`);
+        data = await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+      const translated = (data?.[0] || []).map((seg) => seg?.[0] || '').join('').trim();
+      if (!translated) throw new Error('Tradução vazia');
+      translationCache.set(original, { text: translated, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+      return translated;
+    } catch {
+      if (attempt === 0) await new Promise((resolve) => { setTimeout(resolve, 600); });
+    }
+  }
+  // Falhou: mostra o original e só tenta de novo depois de 5 minutos,
+  // para não ficar chamando a tradução a cada 3 segundos.
+  translationCache.set(original, { text: original, expiresAt: Date.now() + 5 * 60 * 1000 });
+  return original;
+}
+
+async function translateNews(articles) {
+  // Um título por vez (não em paralelo) para não estourar o limite do
+  // serviço gratuito de tradução; depois fica tudo em cache.
+  const list = articles || [];
+  const out = [];
+  for (let i = 0; i < list.length; i += 1) {
+    out.push(i < 10 ? { ...list[i], headline: await translateHeadline(list[i].headline) } : list[i]);
+  }
+  return out;
 }
 
 /* Tradução simples do lance a lance (mantém os nomes dos jogadores). */
@@ -447,7 +531,18 @@ app.get('/api/game/:id', async (req, res) => {
     game.broadcasts = (headerComp.broadcasts || []).flatMap((b) => b.names || b.media?.shortName || []);
 
     const boxscore = parseBoxscore(summary);
-    const plays = (summary?.plays || []).slice().reverse().map((p) => ({
+    // Coordenada do lance na ESPN: x = posição na largura da quadra (0 a 50),
+    // y = distância da linha de fundo da cesta atacada. Valores absurdos
+    // (sentinela) significam "sem coordenada". É o local do evento
+    // (arremesso, rebote, falta), não rastreamento dos jogadores.
+    const playCoordinate = (p) => {
+      const c = p?.coordinate;
+      if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return null;
+      if (c.x < 0 || c.x > 50 || c.y < -5 || c.y > 47) return null;
+      return { x: c.x, y: c.y };
+    };
+    const rawPlays = summary?.plays || [];
+    const plays = rawPlays.slice().reverse().map((p) => ({
       id: String(p.id || ''),
       period: p.period?.number || 0,
       clock: p.clock?.displayValue || '',
@@ -456,12 +551,46 @@ app.get('/api/game/:id', async (req, res) => {
       scoreAway: p.awayScore ?? null,
       scoreHome: p.homeScore ?? null,
       teamId: String(p.team?.id || ''),
+      coordinate: playCoordinate(p),
+      playerId: String(p.participants?.[0]?.athlete?.id || ''),
     }));
 
-    // Últimos confrontos entre os dois times (série da temporada).
+    // Jogadores em quadra agora (boxscore marca quem está ativo) e o
+    // último lance com coordenada, para desenhar a quadra na aba Detalhes.
+    const onCourtOf = (teamId) => {
+      const group = boxscore.find((x) => x.team.id === String(teamId));
+      return (group?.athletes || [])
+        .filter((a) => a.active && !a.didNotPlay)
+        .map((a) => ({
+          id: a.id, name: a.name, shortName: a.shortName,
+          jersey: a.jersey, position: a.position, headshot: a.headshot,
+        }));
+    };
+    const nameById = new Map();
+    for (const group of boxscore) {
+      for (const a of group.athletes) if (a.id) nameById.set(a.id, a.shortName || a.name);
+    }
+    const lastRaw = [...rawPlays].reverse().find((p) => playCoordinate(p));
+    const lastPlay = lastRaw ? {
+      text: translatePlay(lastRaw.text || ''),
+      period: lastRaw.period?.number || 0,
+      clock: lastRaw.clock?.displayValue || '',
+      teamId: String(lastRaw.team?.id || ''),
+      playerId: String(lastRaw.participants?.[0]?.athlete?.id || ''),
+      playerName: nameById.get(String(lastRaw.participants?.[0]?.athlete?.id || '')) || '',
+      coordinate: playCoordinate(lastRaw),
+    } : null;
+    const court = {
+      away: onCourtOf(game.away.id),
+      home: onCourtOf(game.home.id),
+      lastPlay,
+    };
+
+    // Últimos confrontos entre os dois times (série da temporada, já encerrados).
     const seasonSeries = (summary?.seasonseries || []).flatMap((s) => s.events || [])
       .filter((e) => String(e.id) !== id)
-      .map((e) => gameOf(e));
+      .map((e) => gameOf(e))
+      .filter((m) => m.status.completed);
 
     const [homeLastFive, awayLastFive] = await Promise.all([
       lastFiveGames(game.home.id),
@@ -524,6 +653,7 @@ app.get('/api/game/:id', async (req, res) => {
     res.json({
       game,
       boxscore,
+      court,
       teamStats: parseTeamStats(summary),
       plays,
       injuries: parseGameInjuries(summary),
@@ -531,7 +661,7 @@ app.get('/api/game/:id', async (req, res) => {
       lastFive: { home: homeLastFive, away: awayLastFive },
       playerForm: form,
       formPlayers,
-      news: cleanNews(summary?.news?.articles || summary?.news || []),
+      news: await translateNews(cleanNews(summary?.news?.articles || summary?.news || [])),
       updatedAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -611,8 +741,9 @@ app.get('/api/news', async (req, res) => {
     let data = await fetchJson(`${ESPN}/news?lang=pt&region=br&limit=30`, TTL.medium);
     let articles = cleanNews(data?.articles || []);
     if (!articles.length) {
+      // Sem notícias em português: usa as em inglês, com título traduzido.
       data = await fetchJson(`${ESPN}/news?limit=30`, TTL.medium);
-      articles = cleanNews(data?.articles || []);
+      articles = await translateNews(cleanNews(data?.articles || []));
     }
     res.json({ articles, updatedAt: new Date().toISOString() });
   } catch (err) {
@@ -632,7 +763,9 @@ app.get('/api/injuries', async (req, res) => {
 
 // Qualquer outra rota devolve a página principal (site de página única).
 app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
+  const naRaiz = path.join(__dirname, 'index.html');
+  const naPublic = path.join(__dirname, 'public', 'index.html');
+  res.sendFile(fs.existsSync(naRaiz) ? naRaiz : naPublic);
 });
 
 app.listen(PORT, () => {
