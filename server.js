@@ -97,7 +97,7 @@ async function fetchJson(url, ttlMs) {
 }
 
 const TTL = {
-  live: 2500, // placar e detalhe do jogo: cache de 2,5s (a tela atualiza a cada 3s)
+  live: 800, // placar e detalhe do jogo: cache de 0,8s (a tela atualiza a cada 1s; requisições iguais simultâneas são juntadas numa só)
   medium: 60 * 1000, // tabela, notícias, desfalques, líderes
   long: 10 * 60 * 1000, // últimos jogos e médias recentes dos jogadores
 };
@@ -193,7 +193,7 @@ function cleanNews(articles) {
  * a aba Notícias já vem em português da ESPN Brasil. Aqui só o título é
  * traduzido, o link continua o original. Se a tradução falhar, mostra o
  * título original. Resultado fica em cache para não traduzir de novo a
- * cada atualização de 3 segundos. */
+ * cada atualização de 1 segundo. */
 const translationCache = new Map(); // título -> { text, expiresAt }
 
 async function translateHeadline(text) {
@@ -231,7 +231,7 @@ async function translateHeadline(text) {
     }
   }
   // Falhou: mostra o original e só tenta de novo depois de 5 minutos,
-  // para não ficar chamando a tradução a cada 3 segundos.
+  // para não ficar chamando a tradução a cada 1 segundo.
   translationCache.set(original, { text: original, expiresAt: Date.now() + 5 * 60 * 1000 });
   return original;
 }

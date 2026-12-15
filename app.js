@@ -1,7 +1,7 @@
 'use strict';
 
 /* NBA Ao Vivo — front-end.
- * Atualiza sozinho a cada 3 segundos na tela de jogos de hoje e no detalhe
+ * Atualiza sozinho a cada 1 segundo na tela de jogos de hoje e no detalhe
  * de um jogo ao vivo/pré-jogo, sem precisar clicar em nada. */
 
 const $ = (sel) => document.querySelector(sel);
@@ -30,6 +30,7 @@ const state = {
   playsFilter: 'all', // all | scoring
   expandedPlayer: null,
   timer: null,
+  refreshing: false,
 };
 
 async function api(path) {
@@ -43,7 +44,7 @@ function markUpdated(iso) {
   const el = $('#updatedAt');
   if (!iso) return;
   const time = new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  el.textContent = `atualizado às ${time} · a cada 3s`;
+  el.textContent = `atualizado às ${time} · tempo real`;
 }
 
 function dateForOffset(offset) {
@@ -727,11 +728,18 @@ function showView(name) {
 
 function startPolling() {
   clearInterval(state.timer);
-  state.timer = setInterval(() => {
-    if (document.hidden) return;
-    if (state.tab === 'games' && state.dayOffset === 0) loadGames();
-    else if (state.tab === 'game') loadGameDetail();
-  }, 3000);
+  state.timer = setInterval(async () => {
+    // A cada 1 segundo, mas sem empilhar: se a busca anterior ainda não
+    // voltou (internet lenta), espera ela terminar antes de buscar de novo.
+    if (document.hidden || state.refreshing) return;
+    state.refreshing = true;
+    try {
+      if (state.tab === 'games' && state.dayOffset === 0) await loadGames();
+      else if (state.tab === 'game') await loadGameDetail();
+    } finally {
+      state.refreshing = false;
+    }
+  }, 1000);
 }
 
 document.querySelectorAll('#mainTabs button').forEach((btn) => {
