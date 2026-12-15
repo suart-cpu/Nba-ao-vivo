@@ -23,17 +23,36 @@ const ESPN_COMMON = 'https://site.web.api.espn.com/apis/common/v3/sports/basketb
 app.disable('x-powered-by');
 // Front-end na raiz do repositório (sem pasta) ou na pasta public/:
 // os dois jeitos funcionam, para facilitar subir pelo celular.
+// Arquivo vazio/quase vazio (ex.: criado sem conteúdo pelo editor do
+// GitHub) é ignorado, para nunca servir uma página em branco.
+function arquivoFront(arquivo) {
+  for (const alvo of [path.join(__dirname, arquivo), path.join(__dirname, 'public', arquivo)]) {
+    try {
+      if (fs.statSync(alvo).size > 200) return alvo;
+    } catch { /* arquivo não existe: tenta o próximo */ }
+  }
+  return null;
+}
 for (const arquivo of ['index.html', 'styles.css', 'app.js']) {
   app.get('/' + arquivo, (req, res, next) => {
-    const naRaiz = path.join(__dirname, arquivo);
-    const naPublic = path.join(__dirname, 'public', arquivo);
-    const alvo = fs.existsSync(naRaiz) ? naRaiz : (fs.existsSync(naPublic) ? naPublic : null);
+    const alvo = arquivoFront(arquivo);
     if (!alvo) return next();
-    res.set('Cache-Control', 'public, max-age=3600');
+    // HTML sem cache (para atualização aparecer na hora); JS/CSS com
+    // cache curto e versão no endereço (?v=N) para furar o cache.
+    res.set('Cache-Control', arquivo === 'index.html' ? 'no-cache' : 'public, max-age=3600');
     res.sendFile(alvo);
   });
 }
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
+// A raiz "/" sempre serve o index.html válido (raiz primeiro). Sem isto,
+// o express.static serviria um public/index.html vazio e a tela ficaria
+// em branco mesmo com os arquivos certos na raiz.
+app.get('/', (req, res, next) => {
+  const alvo = arquivoFront('index.html');
+  if (!alvo) return next();
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(alvo);
+});
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', index: false }));
 
 /* ------------------------------------------------------------------ */
 /* Cache curto + junção de requisições iguais ao mesmo tempo           */
@@ -763,9 +782,10 @@ app.get('/api/injuries', async (req, res) => {
 
 // Qualquer outra rota devolve a página principal (site de página única).
 app.get('*', (req, res) => {
-  const naRaiz = path.join(__dirname, 'index.html');
-  const naPublic = path.join(__dirname, 'public', 'index.html');
-  res.sendFile(fs.existsSync(naRaiz) ? naRaiz : naPublic);
+  const alvo = arquivoFront('index.html');
+  if (!alvo) return res.status(404).send('Página não encontrada.');
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(alvo);
 });
 
 app.listen(PORT, () => {
