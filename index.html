@@ -3,41 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0e14" />
+  <meta name="theme-color" content="#080b14" />
   <meta name="description" content="NBA Ao Vivo: jogos ao vivo, estatísticas, tabela, notícias e desfalques, atualizando sozinho." />
   <title>NBA Ao Vivo</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='46' fill='%23e86a17'/%3E%3Cpath d='M4 50h92M50 4v92M18 18c18 18 18 46 0 64M82 18c-18 18-18 46 0 64' stroke='%23111' stroke-width='5' fill='none'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="ball" aria-hidden="true"></span>
+      <span class="ball" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></svg></span>
       <div>
-        <strong>NBA Ao Vivo</strong>
+        <strong>NBA <em>Ao Vivo</em></strong>
         <small id="updatedAt">carregando…</small>
       </div>
     </div>
-    <span class="live-dot" id="liveDot" title="Atualização automática a cada 1 segundo"></span>
+    <span class="live-pill" title="Atualização automática a cada 1 segundo"><span class="live-dot" id="liveDot"></span>AO VIVO</span>
   </header>
 
   <nav class="tabs" id="mainTabs" aria-label="Seções">
-    <button data-tab="games" class="active">Jogos</button>
-    <button data-tab="standings">Tabela</button>
-    <button data-tab="leaders">Estatísticas</button>
-    <button data-tab="injuries">Desfalques</button>
-    <button data-tab="news">Notícias</button>
+    <button data-tab="games" class="active"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></svg></span><span>Jogos</span></button>
+    <button data-tab="standings"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4a1 1 0 0 0-1 1c0 2.2 1.8 4 4 4M17 6h3a1 1 0 0 1 1 1c0 2.2-1.8 4-4 4"/></svg></span><span>Tabela</span></button>
+    <button data-tab="leaders"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><span>Estatísticas</span></button>
+    <button data-tab="injuries"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-4.6-9.3-9A5.4 5.4 0 0 1 12 6.2 5.4 5.4 0 0 1 21.3 12C19 16.4 12 21 12 21z"/><path d="M3.5 12h4l1.5-3 3 6 1.5-3h6"/></svg></span><span>Desfalques</span></button>
+    <button data-tab="news"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h13v14H6a2 2 0 0 1-2-2V5z"/><path d="M17 8h2a1 1 0 0 1 1 1v8a2 2 0 0 1-2 2"/><path d="M7 9h7M7 13h7M7 17h4"/></svg></span><span>Notícias</span></button>
   </nav>
 
   <main id="app">
     <section id="view-games" class="view">
       <div class="date-nav">
-        <button id="prevDay" aria-label="Dia anterior">‹</button>
+        <button id="prevDay" aria-label="Dia anterior"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
         <div class="date-label">
           <strong id="dateTitle">Hoje</strong>
           <small id="dateSubtitle"></small>
         </div>
-        <button id="nextDay" aria-label="Próximo dia">›</button>
+        <button id="nextDay" aria-label="Próximo dia"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
       </div>
       <div class="day-shortcuts">
         <button data-offset="-1">Ontem</button>
@@ -67,7 +67,7 @@
     </section>
 
     <section id="view-game" class="view hidden">
-      <button id="backToGames" class="back">‹ Voltar pros jogos</button>
+      <button id="backToGames" class="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>Voltar pros jogos</button>
       <div id="gameDetail"><p class="empty">Buscando o jogo…</p></div>
     </section>
   </main>
@@ -76,6 +76,6 @@
     <p>Dados públicos da ESPN, atualizados automaticamente. Site feito pra acompanhar a NBA com os amigos — sem palpites nem odds de aposta.</p>
   </footer>
 
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>
