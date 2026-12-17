@@ -27,6 +27,12 @@ const state = {
   teamFilter: 'both', // away | both | home
   detailed: false,
   sortKey: 'pts',
+  sortDir: -1, // -1 maior primeiro, 1 menor primeiro
+  compareMode: false,
+  compareIds: [],
+  sheet: null, // { type: 'player' | 'team' | 'compare', id }
+  selectedPlayId: null,
+  chartTip: '',
   playsFilter: 'all', // all | scoring
   expandedPlayer: null,
   timer: null,
@@ -298,6 +304,14 @@ async function openGame(id) {
   state.gameTab = 'details';
   state.teamFilter = 'both';
   state.expandedPlayer = null;
+  state.compareMode = false;
+  state.compareIds = [];
+  state.sheet = null;
+  state.selectedPlayId = null;
+  state.chartTip = '';
+  closeSheet();
+  lastGameSignature = '';
+  lastRenderedViewKey = '';
   showView('game');
   $('#gameDetail').innerHTML = '<p class="empty">Buscando o jogo…</p>';
   await loadGameDetail();
@@ -311,6 +325,7 @@ async function loadGameDetail() {
     state.gameDetail = data;
     markUpdated(data.updatedAt);
     renderGameDetail();
+    if (state.sheet) renderSheet(true);
   } catch (err) {
     if (!state.gameDetail) {
       $('#gameDetail').innerHTML = `<p class="empty error">${esc(err.message)}</p>`;
@@ -344,9 +359,37 @@ function scoreboardClock(g) {
   return formatDateTime(g.date);
 }
 
-function renderGameDetail() {
+/* Estabilidade da tela do jogo no polling de 1s (correção 16/12/2026):
+ * antes, cada atualização recriava a tela inteira e zerava a rolagem
+ * lateral da tabela — quem arrastava pra ver REB/AST era jogado de volta
+ * pra NOTA/PTS a cada segundo. Agora: (1) se os dados não mudaram, não
+ * re-renderiza; (2) a rolagem lateral das tabelas e das abas é guardada
+ * e restaurada; (3) enquanto o dedo está arrastando a tela, a
+ * atualização espera ele soltar. */
+let lastGameSignature = '';
+let lastRenderedViewKey = '';
+let draggingGame = false;
+let pendingGameRender = false;
+
+function gameViewKey() {
+  return [state.gameId, state.gameTab, state.teamFilter, state.detailed,
+    state.sortKey, state.sortDir, state.playsFilter, state.expandedPlayer,
+    state.compareMode, state.compareIds.join(','), state.selectedPlayId].join('|');
+}
+
+function renderGameDetail(force = false) {
   const d = state.gameDetail;
   if (!d) return;
+  if (draggingGame && !force) { pendingGameRender = true; return; }
+  const signature = JSON.stringify({ ...d, updatedAt: undefined });
+  if (!force && signature === lastGameSignature) return;
+  lastGameSignature = signature;
+  const viewKey = gameViewKey();
+  const sameView = viewKey === lastRenderedViewKey;
+  const wrapScrolls = sameView
+    ? [...document.querySelectorAll('#gameDetail .table-wrap')].map((el) => el.scrollLeft)
+    : [];
+  const tabsScroll = document.querySelector('#gameDetail .game-tabs')?.scrollLeft || 0;
   const g = d.game;
   const live = g.status.state === 'in';
   const tabs = [
@@ -358,7 +401,7 @@ function renderGameDetail() {
   $('#gameDetail').innerHTML = `
     <div class="scoreboard">
       <div class="scoreboard-teams">
-        <div class="scoreboard-team">
+        <div class="scoreboard-team tappable" data-team-open="away" role="button" tabindex="0" aria-label="Abrir tela do time ${esc(g.away.name)}">
           <img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" />
           <strong>${esc(g.away.short || g.away.name)}</strong><small>${esc(g.away.record)}</small>
         </div>
@@ -366,7 +409,7 @@ function renderGameDetail() {
           <div class="big-score">${g.status.state === 'pre' ? 'x' : `${esc(g.away.score)} - ${esc(g.home.score)}`}</div>
           <div class="score-status ${live ? 'live' : ''}">${scoreboardClock(g)}</div>
         </div>
-        <div class="scoreboard-team">
+        <div class="scoreboard-team tappable" data-team-open="home" role="button" tabindex="0" aria-label="Abrir tela do time ${esc(g.home.name)}">
           <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" />
           <strong>@ ${esc(g.home.short || g.home.name)}</strong><small>${esc(g.home.record)}</small>
         </div>
@@ -386,10 +429,17 @@ function renderGameDetail() {
   document.querySelectorAll('[data-game-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.gameTab = btn.dataset.gameTab;
-      renderGameDetail();
+      renderGameDetail(true);
     });
   });
   bindGameTabEvents();
+  // Restaura a rolagem lateral de onde o usuário estava (REB/AST etc.).
+  document.querySelectorAll('#gameDetail .table-wrap').forEach((el, i) => {
+    if (wrapScrolls[i]) el.scrollLeft = wrapScrolls[i];
+  });
+  const tabsEl = document.querySelector('#gameDetail .game-tabs');
+  if (tabsEl && tabsScroll) tabsEl.scrollLeft = tabsScroll;
+  lastRenderedViewKey = viewKey;
 }
 
 function renderGameTab() {
@@ -508,7 +558,10 @@ function courtCard(d) {
       ${courtPlayers(away, g.away, 'left', lastPlay)}
       ${courtPlayers(home, g.home, 'right', lastPlay)}
       ${ballOnly}
+      ${shotDots(d, g)}
     </svg>
+    <p class="muted small" style="margin:8px 0 0">Pontinhos = onde saíram as últimas cestas. Toque num ponto pra ver o lance.</p>
+    ${selectedPlayInfo(d)}
     ${lastPlay?.text ? `<p class="muted small" style="margin:8px 0 0">Último lance (${lastPlay.period > 4 ? `Pror.${lastPlay.period - 4}` : `Q${lastPlay.period}`} ${esc(lastPlay.clock)}): ${esc(lastPlay.text)}</p>` : ''}
     <p class="muted small" style="margin:4px 0 0">Posições ilustrativas por função — a ESPN não rastreia os jogadores. A bola marca onde foi o último lance.</p>
   </div>`;
@@ -539,6 +592,7 @@ function renderGameDetails() {
   return `
     ${courtCard(d)}
     ${linescoreTable(g)}
+    ${evolutionCard(d)}
     ${starters.length ? `<div class="card"><h3>Titulares</h3>
       ${starters.map((s) => `<p style="margin:6px 0"><strong>${esc(s.team.abbr)}:</strong>
         ${s.players.map((p) => esc(p.shortName || p.name)).join(', ')}</p>`).join('')}
@@ -587,9 +641,9 @@ function renderScoreTable() {
     ...(homeGroup?.athletes || []).map((p) => ({ ...p, teamAbbr: g.home.abbr })),
   ];
   const sortValue = (p) => state.sortKey === 'rating' ? (p.rating ?? -1) : p[state.sortKey];
-  players.sort((a, b) => sortValue(b) - sortValue(a));
+  players.sort((a, b) => (sortValue(a) - sortValue(b)) * (state.sortDir === 1 ? 1 : -1));
 
-  const head = (key, label) => `<th class="sortable ${state.sortKey === key ? 'active' : ''}" data-sort="${key}">${label}${state.sortKey === key ? ' <span class="sort-arrow"></span>' : ''}</th>`;
+  const head = (key, label) => `<th class="sortable ${state.sortKey === key ? 'active' : ''}" data-sort="${key}">${label}${state.sortKey === key ? ` <span class="sort-arrow ${state.sortDir === 1 ? 'asc' : ''}"></span>` : ''}</th>`;
   const detailedHead = state.detailed
     ? '<th>MIN</th><th>FG</th><th>3PT</th><th>FT</th><th>TO</th><th>STL</th><th>BLK</th><th>+/-</th>' : '';
   const detailedCells = (p) => state.detailed
@@ -611,11 +665,17 @@ function renderScoreTable() {
         <span>Visão detalhada</span>
         <label class="switch"><input type="checkbox" id="detailedToggle" ${state.detailed ? 'checked' : ''} /><span></span></label>
       </div>
-      ${players.length ? `<div class="table-wrap"><table>
+      <div class="score-tools">
+        <button id="compareToggle" class="tool-btn ${state.compareMode ? 'active' : ''}">${state.compareMode ? 'Cancelar comparação' : 'Comparar jogadores'}</button>
+        <span class="muted small">${state.compareMode
+          ? (state.compareIds.length ? `Escolha mais ${2 - state.compareIds.length} jogador(es)` : 'Toque em 2 jogadores pra comparar')
+          : 'Toque num jogador pra abrir a ficha dele'}</span>
+      </div>
+      ${players.length ? `<div class="table-wrap score-wrap"><table class="score-table ${state.detailed ? 'detailed' : 'compact'}">
         <thead><tr><th>Jogador</th>${head('rating', 'NOTA')}${head('pts', 'PTS')}${head('reb', 'REB')}${head('ast', 'AST')}${detailedHead}</tr></thead>
         <tbody>
           ${players.map((p) => `
-            <tr>
+            <tr class="player-row ${state.compareIds.includes(p.id) ? 'compare-selected' : ''}" data-player-id="${esc(p.id)}" tabindex="0">
               <td><div class="player-cell">
                 <span class="player-photo-wrap">
                   <img class="player-photo" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
@@ -631,7 +691,7 @@ function renderScoreTable() {
               ${detailedCells(p)}
             </tr>`).join('')}
         </tbody></table></div>
-        <p class="muted small" style="margin:12px 0 0">Legenda: a NOTA é calculada aqui, dos números do jogo (pontos, rebotes, assistências, roubos, tocos, erros e +/-). Nome em vermelho = está em quadra. Toque em NOTA/PTS/REB/AST pra ordenar.</p>`
+        <p class="muted small" style="margin:12px 0 0">Legenda: a NOTA é calculada aqui, dos números do jogo (pontos, rebotes, assistências, roubos, tocos, erros e +/-). Nome em vermelho = está em quadra. Toque em NOTA/PTS/REB/AST pra ordenar (de novo pra inverter). Toque num jogador pra ver a ficha.</p>`
       : '<p class="empty">A tabela de pontuação aparece quando o jogo começar.</p>'}
     </div>`;
 }
@@ -721,23 +781,287 @@ function renderPlays() {
 
 function bindGameTabEvents() {
   document.querySelectorAll('[data-team-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => { state.teamFilter = btn.dataset.teamFilter; renderGameDetail(); });
+    btn.addEventListener('click', () => { state.teamFilter = btn.dataset.teamFilter; renderGameDetail(true); });
   });
   document.querySelectorAll('[data-sort]').forEach((th) => {
-    th.addEventListener('click', () => { state.sortKey = th.dataset.sort; renderGameDetail(); });
+    th.addEventListener('click', () => {
+      if (state.sortKey === th.dataset.sort) state.sortDir = state.sortDir === 1 ? -1 : 1;
+      else { state.sortKey = th.dataset.sort; state.sortDir = -1; }
+      renderGameDetail(true);
+    });
   });
   const toggle = $('#detailedToggle');
-  if (toggle) toggle.addEventListener('change', () => { state.detailed = toggle.checked; renderGameDetail(); });
+  if (toggle) toggle.addEventListener('change', () => { state.detailed = toggle.checked; renderGameDetail(true); });
   document.querySelectorAll('[data-plays-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => { state.playsFilter = btn.dataset.playsFilter; renderGameDetail(); });
+    btn.addEventListener('click', () => { state.playsFilter = btn.dataset.playsFilter; renderGameDetail(true); });
+  });
+  const compareBtn = $('#compareToggle');
+  if (compareBtn) compareBtn.addEventListener('click', () => {
+    state.compareMode = !state.compareMode;
+    if (!state.compareMode) state.compareIds = [];
+    renderGameDetail(true);
+  });
+  document.querySelectorAll('[data-player-id]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const id = row.dataset.playerId;
+      if (!state.compareMode) { openSheet({ type: 'player', id }); return; }
+      state.compareIds = state.compareIds.includes(id)
+        ? state.compareIds.filter((x) => x !== id)
+        : [...state.compareIds, id].slice(-2);
+      if (state.compareIds.length === 2) {
+        state.compareMode = false;
+        renderGameDetail(true);
+        openSheet({ type: 'compare', id: state.compareIds.join(',') });
+      } else renderGameDetail(true);
+    });
+  });
+  document.querySelectorAll('[data-team-open]').forEach((el) => {
+    el.addEventListener('click', () => openSheet({ type: 'team', id: el.dataset.teamOpen }));
+  });
+  document.querySelectorAll('[data-court-play]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.selectedPlayId = dot.dataset.courtPlay;
+      renderGameDetail(true);
+    });
+  });
+  document.querySelectorAll('[data-chart-tip]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.chartTip = dot.dataset.chartTip;
+      const tip = $('#chartTip');
+      if (tip) tip.textContent = state.chartTip;
+    });
   });
   document.querySelectorAll('[data-player-form]').forEach((row) => {
     row.addEventListener('click', () => {
       const id = row.dataset.playerForm;
       state.expandedPlayer = state.expandedPlayer === id ? null : id;
-      renderGameDetail();
+      renderGameDetail(true);
     });
   });
+}
+
+/* ---------------- Telas interativas (16/12/2026) ----------------
+ * Ficha do jogador, tela do time e comparação lado a lado num painel
+ * que sobe de baixo (bottom sheet), gráfico de evolução do placar por
+ * quarto e pontos tocáveis das últimas cestas na quadra. Tudo com os
+ * dados ESPN que o site já busca. O painel fica fora da tela do jogo,
+ * então a atualização de 1s atualiza os números sem fechar o painel. */
+
+function findPlayer(id) {
+  for (const group of state.gameDetail?.boxscore || []) {
+    const p = group.athletes.find((a) => a.id === String(id));
+    if (p) return { ...p, teamAbbr: group.team.abbr, teamName: group.team.name };
+  }
+  return null;
+}
+
+function openSheet(sheet) {
+  state.sheet = sheet;
+  renderSheet(false);
+  $('#sheetBackdrop').classList.remove('hidden');
+  document.body.classList.add('sheet-open');
+}
+function closeSheet() {
+  state.sheet = null;
+  const bd = $('#sheetBackdrop');
+  if (bd) bd.classList.add('hidden');
+  document.body.classList.remove('sheet-open');
+}
+
+function statGrid(items) {
+  return `<div class="stat-grid">${items.map(([label, value]) => `
+    <div class="stat-box"><strong>${esc(value)}</strong><span>${esc(label)}</span></div>`).join('')}</div>`;
+}
+
+function playerSheetHtml(p) {
+  const form = state.gameDetail.playerForm?.[p.id];
+  return `
+    <div class="sheet-head">
+      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" onerror="this.style.visibility='hidden'" />
+      <div>
+        <h3>${esc(p.name)}</h3>
+        <p class="muted small">${esc(p.teamName || p.teamAbbr)} · ${esc(p.jersey)} · ${esc(POSITION_PT[p.position] || p.position)}${p.starter ? ' · Titular' : ''}${p.active && !p.didNotPlay ? ' · em quadra agora' : ''}</p>
+      </div>
+      ${ratingBadge(p.rating)}
+    </div>
+    <h4>Números neste jogo</h4>
+    ${statGrid([['PTS', p.pts], ['REB', p.reb], ['AST', p.ast], ['MIN', p.minutes || '-'],
+      ['FG', p.fg || '-'], ['3PT', p.three || '-'], ['FT', p.ft || '-'], ['STL', p.stl],
+      ['BLK', p.blk], ['TO', p.to], ['+/-', p.plusMinus]])}
+    ${form ? `<h4>Médias nos últimos 5 jogos</h4>
+      ${statGrid([['PTS', form.averages.pts], ['REB', form.averages.reb], ['AST', form.averages.ast]])}
+      ${form.games.map((m) => `
+        <div class="mini-game"><span>${esc(m.result)} vs ${esc(m.opponent)}
+          <span class="muted small">${esc(formatDateTime(m.date))}</span></span>
+          <span>${m.pts} pts · ${m.reb} reb · ${m.ast} ast</span></div>`).join('')}`
+    : '<p class="muted small">Médias dos últimos 5 jogos aparecem pros principais jogadores de cada time.</p>'}
+    <button class="tool-btn sheet-action" id="sheetCompare">Comparar com outro jogador</button>`;
+}
+
+function teamSheetHtml(side) {
+  const d = state.gameDetail;
+  const g = d.game;
+  const team = side === 'home' ? g.home : g.away;
+  const lastFive = (side === 'home' ? d.lastFive.home : d.lastFive.away) || [];
+  const formGroup = (d.formPlayers || []).find((x) => x.team.id === team.id)
+    || (d.formPlayers || [])[side === 'home' ? 1 : 0];
+  const injuries = (d.injuries || []).find((t) => t.team === team.name);
+  return `
+    <div class="sheet-head">
+      <img class="sheet-logo" src="${esc(team.logo)}" alt="" onerror="this.style.visibility='hidden'" />
+      <div>
+        <h3>${esc(team.name)}</h3>
+        <p class="muted small">Campanha: ${esc(team.record || '-')} · neste jogo: ${esc(team.score)} pts</p>
+      </div>
+    </div>
+    ${lastFive.length ? `<h4>Últimos 5 jogos</h4>
+      ${lastFive.map((m) => `
+        <div class="mini-game"><span><span class="${m.won ? 'win' : 'loss'}">${m.won ? 'V' : 'D'}</span>
+          ${m.home ? 'vs' : '@'} ${esc(m.opponent)}
+          <span class="muted small">${esc(formatDateTime(m.date))}</span></span>
+          <strong>${esc(m.scoreFor)} - ${esc(m.scoreAgainst)}</strong></div>`).join('')}` : ''}
+    ${formGroup?.players?.length ? `<h4>Principais jogadores · médias últimos 5</h4>
+      ${formGroup.players.filter((p) => d.playerForm[p.id]).map((p) => {
+        const f = d.playerForm[p.id];
+        return `<div class="form-row tappable" data-sheet-player="${esc(p.id)}">
+          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+          <div><strong>${esc(p.shortName || p.name)}</strong><div class="muted small">toque pra abrir a ficha</div></div>
+          <strong>${f.averages.pts} pts · ${f.averages.reb} reb · ${f.averages.ast} ast</strong>
+        </div>`;
+      }).join('')}` : ''}
+    ${injuries?.players?.length ? `<h4>Desfalques</h4>
+      ${injuries.players.map((p) => `
+        <div class="injury-row">
+          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+          <div><strong>${esc(p.name)}</strong><div class="muted small">${esc(p.detail)}</div></div>
+          ${statusBadge(p.status)}
+        </div>`).join('')}` : ''}
+    <button class="tool-btn sheet-action" id="sheetTeamTable">Ver jogadores na tabela de pontuação</button>`;
+}
+
+function compareSheetHtml(ids) {
+  const [a, b] = ids.map(findPlayer);
+  if (!a || !b) return '<p class="empty">Jogadores não encontrados agora.</p>';
+  const metrics = [['NOTA', (p) => p.rating ?? 0, (p) => (p.rating == null ? '-' : p.rating.toFixed(1).replace('.', ','))],
+    ['PTS', (p) => p.pts], ['REB', (p) => p.reb], ['AST', (p) => p.ast],
+    ['STL', (p) => p.stl], ['BLK', (p) => p.blk], ['TO', (p) => p.to], ['+/-', (p) => p.plusMinus]];
+  const head = (p) => `<div class="compare-player">
+      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" onerror="this.style.visibility='hidden'" />
+      <strong>${esc(p.shortName || p.name)}</strong>
+      <span class="muted small">${esc(p.teamAbbr)} · ${esc(POSITION_PT[p.position] || p.position)}</span>
+    </div>`;
+  return `
+    <h3 class="sheet-title">Comparando neste jogo</h3>
+    <div class="compare-head">${head(a)}<span class="compare-vs">x</span>${head(b)}</div>
+    ${metrics.map(([label, get, fmt]) => {
+      const va = get(a); const vb = get(b);
+      const total = Math.abs(va) + Math.abs(vb);
+      const pct = total ? Math.round((Math.abs(va) / total) * 100) : 50;
+      return `<div class="compare-block">
+        <div class="compare-row">
+          <span class="left">${esc(fmt ? fmt(a) : va)}</span>
+          <span class="label">${label}</span>
+          <span class="right">${esc(fmt ? fmt(b) : vb)}</span>
+        </div>
+        <div class="compare-bars" aria-hidden="true"><span style="width:${pct}%"></span></div>
+      </div>`;
+    }).join('')}`;
+}
+
+function renderSheet(keepScroll) {
+  if (!state.sheet || !state.gameDetail) return;
+  const box = $('#sheetContent');
+  const sheetEl = $('#sheetBox');
+  const scroll = keepScroll ? sheetEl.scrollTop : 0;
+  const { type, id } = state.sheet;
+  if (type === 'player') {
+    const p = findPlayer(id);
+    box.innerHTML = p ? playerSheetHtml(p) : '<p class="empty">Jogador não encontrado agora.</p>';
+    const btn = $('#sheetCompare');
+    if (btn) btn.addEventListener('click', () => {
+      state.compareMode = true;
+      state.compareIds = [String(id)];
+      state.gameTab = 'score';
+      closeSheet();
+      renderGameDetail(true);
+    });
+  } else if (type === 'team') {
+    box.innerHTML = teamSheetHtml(id);
+    box.querySelectorAll('[data-sheet-player]').forEach((row) => {
+      row.addEventListener('click', () => openSheet({ type: 'player', id: row.dataset.sheetPlayer }));
+    });
+    const btn = $('#sheetTeamTable');
+    if (btn) btn.addEventListener('click', () => {
+      state.teamFilter = id;
+      state.gameTab = 'score';
+      closeSheet();
+      renderGameDetail(true);
+    });
+  } else if (type === 'compare') {
+    box.innerHTML = compareSheetHtml(String(id).split(','));
+  }
+  sheetEl.scrollTop = scroll;
+}
+
+/* Gráfico de evolução do placar, quarto a quarto (acumulado).
+ * Toque num ponto pra ver o placar daquele quarto. */
+function evolutionCard(d) {
+  const g = d.game;
+  const periods = Math.max(g.away.linescores.length, g.home.linescores.length);
+  if (g.status.state === 'pre' || !periods) return '';
+  const cumulative = (team) => {
+    let total = 0;
+    return [0, ...Array.from({ length: periods }, (_, i) => (total += Number(team.linescores[i] || 0)))];
+  };
+  const awayPts = cumulative(g.away);
+  const homePts = cumulative(g.home);
+  const max = Math.max(...awayPts, ...homePts, 10);
+  const W = 640; const H = 240; const padX = 46; const padTop = 26; const padBottom = 36;
+  const x = (i) => padX + (i / periods) * (W - padX * 2);
+  const y = (v) => H - padBottom - (v / max) * (H - padTop - padBottom);
+  const line = (pts, cls) => `<polyline class="evo-line ${cls}" points="${pts.map((v, i) => `${x(i)},${y(v)}`).join(' ')}" />`;
+  const dots = (pts, team, cls) => pts.map((v, i) => {
+    const label = i === 0 ? 'Início' : (i <= 4 ? `Q${i}` : `Pror.${i - 4}`);
+    return `<circle class="evo-dot ${cls}" cx="${x(i)}" cy="${y(v)}" r="13"
+      data-chart-tip="${esc(team.abbr)} · ${label}: ${v} pts acumulados"><title>${esc(team.abbr)} ${label}: ${v}</title></circle>
+      <text class="evo-value" x="${x(i)}" y="${y(v) - 16}" text-anchor="middle">${i === 0 ? '' : v}</text>`;
+  }).join('');
+  const labels = Array.from({ length: periods + 1 }, (_, i) =>
+    `<text class="evo-label" x="${x(i)}" y="${H - 12}" text-anchor="middle">${i === 0 ? 'Início' : (i <= 4 ? `Q${i}` : `Pror.${i - 4}`)}</text>`).join('');
+  return `<div class="card">
+    <h3>Evolução do placar</h3>
+    <div class="evo-legend">
+      <span><i class="evo-key away"></i>${esc(g.away.abbr)} ${esc(g.away.score)}</span>
+      <span><i class="evo-key home"></i>${esc(g.home.abbr)} ${esc(g.home.score)}</span>
+    </div>
+    <svg class="evo-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de evolução do placar por quarto">
+      ${line(awayPts, 'away')}${line(homePts, 'home')}
+      ${dots(awayPts, g.away, 'away')}${dots(homePts, g.home, 'home')}
+      ${labels}
+    </svg>
+    <p class="muted small" id="chartTip" style="margin:6px 0 0">${esc(state.chartTip || 'Toque num ponto do gráfico pra ver o placar do quarto.')}</p>
+  </div>`;
+}
+
+/* Pontos das últimas cestas na quadra (coordenada real da ESPN). */
+function shotDots(d, g) {
+  const shots = (d.plays || []).filter((p) => p.scoring && p.coordinate).slice(0, 12);
+  return shots.map((p, i) => {
+    const side = p.teamId === g.home.id ? 'right' : 'left';
+    const cy = Math.max(35, Math.min(465, (p.coordinate.x / 50) * 500));
+    const dist = Math.max(25, Math.min(445, p.coordinate.y * 10));
+    const cx = side === 'left' ? dist : 940 - dist;
+    const selected = state.selectedPlayId === p.id;
+    return `<circle class="shot-dot ${side} ${i === 0 ? 'latest' : ''} ${selected ? 'selected' : ''}"
+      cx="${cx}" cy="${cy}" r="${selected ? 20 : 15}" data-court-play="${esc(p.id)}" />`;
+  }).join('');
+}
+
+function selectedPlayInfo(d) {
+  if (!state.selectedPlayId) return '';
+  const p = (d.plays || []).find((x) => x.id === state.selectedPlayId);
+  if (!p) return '';
+  return `<p class="shot-info">${p.period > 4 ? `Pror.${p.period - 4}` : `Q${p.period}`} ${esc(p.clock)} — ${esc(p.text)}${p.scoreAway != null ? ` <strong>(${esc(p.scoreAway)} - ${esc(p.scoreHome)})</strong>` : ''}</p>`;
 }
 
 /* ---------------- Navegação e atualização automática ---------------- */
@@ -803,6 +1127,55 @@ document.addEventListener('visibilitychange', () => {
     if (state.tab === 'game') loadGameDetail();
   }
 });
+
+/* Enquanto o dedo arrasta a tela do jogo (rolando a tabela pro lado ou a
+ * página pra baixo), segura a atualização de 1s pra ela não brigar com o
+ * gesto nem zerar a rolagem. Toque simples não segura nada. */
+(function holdRenderWhileDragging() {
+  const box = $('#gameDetail');
+  let startX = 0; let startY = 0; let down = false;
+  box.addEventListener('pointerdown', (e) => { down = true; startX = e.clientX; startY = e.clientY; });
+  box.addEventListener('pointermove', (e) => {
+    if (down && (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8)) {
+      draggingGame = true;
+    }
+  });
+  const release = () => {
+    down = false;
+    if (!draggingGame) return;
+    draggingGame = false;
+    if (pendingGameRender) { pendingGameRender = false; renderGameDetail(); }
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+}());
+
+$('#sheetClose').addEventListener('click', closeSheet);
+$('#sheetBackdrop').addEventListener('click', (e) => {
+  if (e.target.id === 'sheetBackdrop') closeSheet();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+/* Fundo com efeito: brilho suave que segue o toque/mouse (só transform
+ * via variáveis CSS, com requestAnimationFrame pra não pesar) e pausa
+ * das animações quando a aba fica escondida. */
+(function bgGlow() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let raf = null;
+  const move = (x, y) => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = null;
+      document.documentElement.style.setProperty('--mx', `${x}px`);
+      document.documentElement.style.setProperty('--my', `${y}px`);
+    });
+  };
+  window.addEventListener('pointermove', (e) => move(e.clientX, e.clientY), { passive: true });
+  window.addEventListener('pointerdown', (e) => move(e.clientX, e.clientY), { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    document.body.classList.toggle('bg-paused', document.hidden);
+  });
+}());
 
 loadGames();
 startPolling();

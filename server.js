@@ -542,8 +542,8 @@ async function playerRecentForm(athleteId) {
 /* ------------------------------------------------------------------ */
 // versao: marcador para confirmar que o deploy novo entrou no ar
 // (abrir /api/health e conferir). Subir este arquivo é o que corrige
-// as datas antigas da aba Estatísticas.
-app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo', versao: 'datas-corrigidas-v3' }));
+// as datas antigas da aba Estatísticas e o visual novo com a tabela estável.
+app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo', versao: 'visual-novo-tabela-v4' }));
 
 /* ------------------------------------------------------------------ */
 /* Presença online + sistema admin separado (sem banco, sem dados     */
