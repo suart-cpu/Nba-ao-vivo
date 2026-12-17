@@ -50,7 +50,8 @@ function markUpdated(iso) {
   const el = $('#updatedAt');
   if (!iso) return;
   const time = new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'America/Manaus' });
-  el.textContent = `atualizado às ${time} · tempo real`;
+  const texto = `atualizado às ${time} · tempo real`;
+  if (el.textContent !== texto) el.textContent = texto;
 }
 
 function dateForOffset(offset) {
@@ -121,12 +122,14 @@ function teamRow(team, game) {
   const loser = finished && !team.winner;
   return `
     <div class="team-row ${loser ? 'loser' : ''} ${finished && team.winner ? 'winner' : ''}">
-      <img src="${esc(team.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+      <img src="${esc(team.logo)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
       <div class="team-name">${esc(team.name)}<small>${esc(team.record)}</small></div>
       <div class="team-score">${game.status.state === 'pre' ? '' : esc(team.score)}</div>
     </div>`;
 }
 
+const skeletonCards = (n = 3) => Array.from({ length: n }, () =>
+  '<div class="skeleton-card" aria-hidden="true"><span class="sk-line w40"></span><span class="sk-line w70"></span><span class="sk-line w55"></span></div>').join('');
 let lastGamesSignature = '';
 let lastGamesDay = null;
 const lastScores = new Map();
@@ -137,12 +140,39 @@ function renderGames() {
     lastGamesSignature = 'empty';
     return;
   }
-  // Polling de 1s: se nada mudou, não reconstrói a lista (sem piscar).
-  const signature = JSON.stringify(state.games);
+  // Polling de 1s: se nada mudou, não reconstrói nada. Se mudou, mexe
+  // só nos cards cujo placar/status mudou (sem recriar a lista inteira
+  // nem recarregar logos a cada segundo).
+  const signature = state.games.map((g) => `${g.id}:${g.status.state}:${g.status.period}:${g.status.clock}:${g.away.score}-${g.home.score}`).join('|');
   if (signature === lastGamesSignature) return;
   const dayChanged = lastGamesDay !== state.dayOffset;
+  const mesmosJogos = !dayChanged && box.children.length === state.games.length
+    && state.games.every((g, i) => box.children[i]?.dataset?.gameId === String(g.id));
   lastGamesSignature = signature;
   lastGamesDay = state.dayOffset;
+  if (mesmosJogos) {
+    state.games.forEach((game, i) => {
+      const card = box.children[i];
+      const scoreKey = `${game.away.score}-${game.home.score}`;
+      const mudouPlacar = lastScores.has(game.id) && lastScores.get(game.id) !== scoreKey
+        && game.status.state === 'in';
+      const meta = card.querySelector('.game-meta span');
+      const statusHtml = gameStatusText(game);
+      if (meta && meta.innerHTML !== statusHtml) meta.innerHTML = statusHtml;
+      const scores = card.querySelectorAll('.team-score');
+      const novos = game.status.state === 'pre' ? ['', ''] : [String(game.away.score), String(game.home.score)];
+      scores.forEach((el, j) => { if (el.textContent !== novos[j]) el.textContent = novos[j]; });
+      card.className = `game-card state-${game.status.state}${mudouPlacar ? ' score-flash' : ''}`;
+      const finished = game.status.state === 'post';
+      card.querySelectorAll('.team-row').forEach((row, j) => {
+        const team = j === 0 ? game.away : game.home;
+        row.classList.toggle('winner', finished && Boolean(team.winner));
+        row.classList.toggle('loser', finished && !team.winner);
+      });
+      lastScores.set(game.id, scoreKey);
+    });
+    return;
+  }
   box.innerHTML = state.games.map((game, i) => {
     const scoreKey = `${game.away.score}-${game.home.score}`;
     const changed = lastScores.has(game.id) && lastScores.get(game.id) !== scoreKey
@@ -161,11 +191,15 @@ function renderGames() {
   }).join('');
   box.querySelectorAll('[data-game-id]').forEach((card) => {
     card.addEventListener('click', () => openGame(card.dataset.gameId));
+    // Pré-busca ao encostar o dedo: quando o clique completa, o jogo já
+    // está a caminho (ou pronto), então a tela abre quase na hora.
+    card.addEventListener('pointerdown', () => prefetchGame(card.dataset.gameId), { passive: true });
   });
 }
 
 /* ---------------- Tabela ---------------- */
 async function loadStandings() {
+  if (!state.standings) $('#standingsBox').innerHTML = skeletonCards();
   if (state.standings) return renderStandings();
   try {
     const data = await api('/api/standings');
@@ -187,7 +221,7 @@ function renderStandings() {
         <tbody>
           ${conf.entries.map((e, i) => `
             <tr>
-              <td><span class="standing-team">${i + 1}. <img src="${esc(e.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" /> ${esc(e.team)}</span></td>
+              <td><span class="standing-team">${i + 1}. <img src="${esc(e.logo)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(e.team)}</span></td>
               <td>${esc(e.wins)}</td><td>${esc(e.losses)}</td><td>${esc(e.winPercent)}</td>
               <td>${esc(e.gamesBehind)}</td><td>${esc(e.home)}</td><td>${esc(e.road)}</td>
               <td>${esc(e.lastTen)}</td><td>${esc(e.streak)}</td>
@@ -205,6 +239,7 @@ const LEADER_LABELS = {
   assists: 'Assistências', steals: 'Roubos', blocks: 'Tocos',
 };
 async function loadLeaders() {
+  if (!state.leaders) $('#leadersBox').innerHTML = skeletonCards();
   if (state.leaders) return renderLeaders();
   try {
     const data = await api('/api/leaders');
@@ -225,7 +260,7 @@ function renderLeaders() {
       <h2>Líderes · ${esc(LEADER_LABELS[cat.name] || cat.label)}</h2>
       ${cat.leaders.map((l, i) => `
         <div class="leader-row rank-${i + 1}">
-          <img class="avatar" src="${esc(l.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+          <img class="avatar" src="${esc(l.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
           <div><strong><span class="rank-badge">${i + 1}</span>${esc(l.name)}</strong><div class="muted small">${esc(l.team)}</div></div>
           <strong>${esc(l.value)}</strong>
         </div>`).join('')}
@@ -234,6 +269,7 @@ function renderLeaders() {
 
 /* ---------------- Desfalques ---------------- */
 async function loadInjuries() {
+  if (!state.injuries) $('#injuriesBox').innerHTML = skeletonCards();
   if (state.injuries) return renderInjuries();
   try {
     const data = await api('/api/injuries');
@@ -260,10 +296,10 @@ function renderInjuries() {
     <p class="muted" style="margin:0 2px 12px">${totalOut} fora · ${totalDoubt} em dúvida ou provável</p>
     ${teams.map((t) => `
       <div class="card">
-        <h3><span class="standing-team"><img src="${esc(t.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" /> ${esc(t.team)}</span></h3>
+        <h3><span class="standing-team"><img src="${esc(t.logo)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(t.team)}</span></h3>
         ${t.players.map((p) => `
           <div class="injury-row">
-            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
             <div>
               <strong>${esc(p.name)}</strong> <span class="muted small">${esc(p.position)}</span>
               <div class="muted small">${esc(p.detail)}${p.returnDate ? ` · retorno previsto: ${esc(formatDateTime(p.returnDate))}` : ''}</div>
@@ -275,6 +311,7 @@ function renderInjuries() {
 
 /* ---------------- Notícias ---------------- */
 async function loadNews() {
+  if (!state.news) $('#newsBox').innerHTML = skeletonCards();
   if (state.news) return renderNews();
   try {
     const data = await api('/api/news');
@@ -289,7 +326,7 @@ async function loadNews() {
 function renderNews() {
   $('#newsBox').innerHTML = (state.news || []).map((a) => `
     <a class="news-card" href="${esc(a.link || '#')}" target="_blank" rel="noopener noreferrer">
-      <img src="${esc(a.image)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+      <img src="${esc(a.image)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
       <div>
         <h3>${esc(a.headline)}</h3>
         <p>${esc(a.description)}</p>
@@ -312,16 +349,32 @@ async function openGame(id) {
   closeSheet();
   lastGameSignature = '';
   lastRenderedViewKey = '';
+  lastContentSignature = '';
   showView('game');
-  $('#gameDetail').innerHTML = '<p class="empty">Buscando o jogo…</p>';
+  $('#gameDetail').innerHTML = `<div class="skeleton-card tall" aria-hidden="true"><span class="sk-line w40"></span><span class="sk-line w70 big"></span><span class="sk-line w55"></span></div>${skeletonCards(2)}`;
   await loadGameDetail();
   startPolling();
 }
 
+const prefetchCache = new Map(); // id -> { at, promise }
+function prefetchGame(id) {
+  if (!id || prefetchCache.has(id)) return;
+  const promise = api(`/api/game/${id}?lite=1`).catch(() => null);
+  prefetchCache.set(id, { at: Date.now(), promise });
+  setTimeout(() => prefetchCache.delete(id), 5000);
+}
+
 async function loadGameDetail() {
   if (!state.gameId) return;
+  const lite = state.gameTab !== 'plays';
   try {
-    const data = await api(`/api/game/${state.gameId}`);
+    let data = null;
+    const pre = prefetchCache.get(state.gameId);
+    if (lite && pre && Date.now() - pre.at < 5000) {
+      data = await pre.promise;
+      prefetchCache.delete(state.gameId);
+    }
+    if (!data) data = await api(`/api/game/${state.gameId}${lite ? '?lite=1' : ''}`);
     state.gameDetail = data;
     markUpdated(data.updatedAt);
     renderGameDetail();
@@ -377,15 +430,63 @@ function gameViewKey() {
     state.compareMode, state.compareIds.join(','), state.selectedPlayId].join('|');
 }
 
+let lastContentSignature = '';
+function boxscoreHash(d) {
+  let h = 0;
+  for (const group of d.boxscore || []) {
+    for (const a of group.athletes || []) {
+      h = (h * 31 + (a.pts || 0) * 7 + (a.reb || 0) * 3 + (a.ast || 0) * 5
+        + (parseFloat(a.minutes) || 0) + (a.to || 0) * 11 + (a.stl || 0) * 13
+        + (a.blk || 0) * 17 + (a.active ? 1 : 0)) % 1000000007;
+    }
+  }
+  return h;
+}
+function contentSignature(d) {
+  const g = d.game;
+  const base = [state.gameTab, d.extrasPending ? 1 : 0,
+    Object.keys(d.playerForm || {}).length,
+    (d.lastFive?.home || []).length, (d.lastFive?.away || []).length,
+    (d.news || []).length].join('|');
+  if (state.gameTab === 'score') return `${base}|${boxscoreHash(d)}|${state.teamFilter}|${state.detailed}|${state.sortKey}|${state.sortDir}|${state.compareMode}|${state.compareIds.join(',')}`;
+  if (state.gameTab === 'stats') {
+    let th = 0;
+    for (const t of d.teamStats || []) for (const st of t.statistics || []) th = (th * 31 + (parseFloat(String(st.value).replace(',', '.')) || 0)) % 1000000007;
+    return `${base}|${th}|${state.expandedPlayer}|${(d.formPlayers || []).length}`;
+  }
+  if (state.gameTab === 'plays') return `${base}|${d.playsTotal}|${d.plays?.[0]?.id || ''}|${state.playsFilter}|${d.playsLite ? 1 : 0}`;
+  return `${base}|${g.away.linescores.join(',')}|${g.home.linescores.join(',')}|${d.court?.lastPlay?.text || ''}|${state.selectedPlayId}|${state.chartTip}|${(d.seasonSeries || []).length}|${(d.injuries || []).length}|${boxscoreHash(d)}`;
+}
+
 function renderGameDetail(force = false) {
   const d = state.gameDetail;
   if (!d) return;
   if (draggingGame && !force) { pendingGameRender = true; return; }
-  const signature = JSON.stringify({ ...d, updatedAt: undefined });
+  const g0 = d.game;
+  // Assinatura barata (sem transformar o jogo inteiro em texto a cada 1s).
+  const signature = [g0.id, g0.status.state, g0.status.period, g0.status.clock,
+    g0.away.score, g0.home.score, d.playsTotal, d.plays?.[0]?.id || '',
+    boxscoreHash(d), d.extrasPending ? 1 : 0,
+    Object.keys(d.playerForm || {}).length].join('|');
   if (!force && signature === lastGameSignature) return;
   lastGameSignature = signature;
   const viewKey = gameViewKey();
   const sameView = viewKey === lastRenderedViewKey;
+  const contentSig = contentSignature(d);
+  // Só o relógio/placar mudou e a aba continua igual: atualiza só os
+  // textos do placar, sem recriar a tela (tabela, fotos, gráfico...).
+  if (!force && sameView && contentSig === lastContentSignature) {
+    const big = document.querySelector('#gameDetail .big-score');
+    const status = document.querySelector('#gameDetail .score-status');
+    if (big && status) {
+      const novoPlacar = g0.status.state === 'pre' ? 'x' : `${g0.away.score} - ${g0.home.score}`;
+      if (big.textContent !== novoPlacar) big.textContent = novoPlacar;
+      const novoStatus = scoreboardClock(g0);
+      if (status.innerHTML !== novoStatus) status.innerHTML = novoStatus;
+      return;
+    }
+  }
+  lastContentSignature = contentSig;
   const wrapScrolls = sameView
     ? [...document.querySelectorAll('#gameDetail .table-wrap')].map((el) => el.scrollLeft)
     : [];
@@ -402,7 +503,7 @@ function renderGameDetail(force = false) {
     <div class="scoreboard">
       <div class="scoreboard-teams">
         <div class="scoreboard-team tappable" data-team-open="away" role="button" tabindex="0" aria-label="Abrir tela do time ${esc(g.away.name)}">
-          <img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" />
+          <img src="${esc(g.away.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" />
           <strong>${esc(g.away.short || g.away.name)}</strong><small>${esc(g.away.record)}</small>
         </div>
         <div>
@@ -410,7 +511,7 @@ function renderGameDetail(force = false) {
           <div class="score-status ${live ? 'live' : ''}">${scoreboardClock(g)}</div>
         </div>
         <div class="scoreboard-team tappable" data-team-open="home" role="button" tabindex="0" aria-label="Abrir tela do time ${esc(g.home.name)}">
-          <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" />
+          <img src="${esc(g.home.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" />
           <strong>@ ${esc(g.home.short || g.home.name)}</strong><small>${esc(g.home.record)}</small>
         </div>
       </div>
@@ -430,6 +531,7 @@ function renderGameDetail(force = false) {
     btn.addEventListener('click', () => {
       state.gameTab = btn.dataset.gameTab;
       renderGameDetail(true);
+      if (state.gameTab === 'plays' && state.gameDetail?.playsLite) loadGameDetail();
     });
   });
   bindGameTabEvents();
@@ -458,7 +560,7 @@ function linescoreTable(g) {
   const head = Array.from({ length: periods }, (_, i) =>
     `<th class="${i + 1 === current ? 'current-period' : ''}">${i < 4 ? `Q${i + 1}` : `Pror.${i - 3}`}</th>`).join('');
   const row = (team) => `<tr>
-    <td class="partial-team"><img src="${esc(team.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(team.abbr)}</td>
+    <td class="partial-team"><img src="${esc(team.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(team.abbr)}</td>
     ${Array.from({ length: periods }, (_, i) =>
       `<td class="${i + 1 === current ? 'current-period' : ''}">${esc(team.linescores[i] ?? '-')}</td>`).join('')}
     <td class="partial-total">${esc(team.score)}</td></tr>`;
@@ -529,9 +631,9 @@ function courtCard(d) {
   }
   return `<div class="card court-card">
     <div class="court-head">
-      <span><img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(g.away.abbr)}</span>
+      <span><img src="${esc(g.away.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(g.away.abbr)}</span>
       <span class="muted small">em quadra agora</span>
-      <span>${esc(g.home.abbr)} <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" /></span>
+      <span>${esc(g.home.abbr)} <img src="${esc(g.home.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /></span>
     </div>
     <svg class="court" viewBox="0 0 940 500" role="img" aria-label="Quadra com os jogadores em quadra">
       <defs>
@@ -602,7 +704,7 @@ function renderGameDetails() {
         <p style="margin:10px 0 4px"><strong>${esc(t.team)}</strong></p>
         ${t.players.map((p) => `
           <div class="injury-row">
-            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
             <div><strong>${esc(p.name)}</strong>
               <div class="muted small">${esc(p.detail)}${p.returnDate ? ` · retorno previsto: ${esc(formatDateTime(p.returnDate))}` : ''}</div>
             </div>
@@ -618,6 +720,7 @@ function renderGameDetails() {
           <strong>${m.status.state === 'pre' ? formatTime(m.date) : `${esc(m.away.score)} - ${esc(m.home.score)}`}</strong>
         </div>`).join('')}
     </div>` : ''}
+    ${d.extrasPending ? `<div class="card"><h3>Últimos jogos e notícias</h3>${skeletonCards(1)}</div>` : ''}
     ${miniGames(`Últimos 5 jogos · ${g.away.name}`, d.lastFive.away)}
     ${miniGames(`Últimos 5 jogos · ${g.home.name}`, d.lastFive.home)}
     ${d.news?.length ? `<div class="card"><h3>Notícias dos times</h3>
@@ -653,12 +756,12 @@ function renderScoreTable() {
   return `
     <div class="team-selector">
       <button data-team-filter="away" class="${state.teamFilter === 'away' ? 'active' : ''}">
-        <img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(g.away.abbr)}</button>
+        <img src="${esc(g.away.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(g.away.abbr)}</button>
       <button data-team-filter="both" class="${state.teamFilter === 'both' ? 'active' : ''}">
-        <img src="${esc(g.away.logo)}" alt="" onerror="this.style.visibility='hidden'" /> +
-        <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" /></button>
+        <img src="${esc(g.away.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /> +
+        <img src="${esc(g.home.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /></button>
       <button data-team-filter="home" class="${state.teamFilter === 'home' ? 'active' : ''}">
-        <img src="${esc(g.home.logo)}" alt="" onerror="this.style.visibility='hidden'" /> ${esc(g.home.abbr)}</button>
+        <img src="${esc(g.home.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" /> ${esc(g.home.abbr)}</button>
     </div>
     <div class="card">
       <div class="toggle-row">
@@ -678,7 +781,7 @@ function renderScoreTable() {
             <tr class="player-row ${state.compareIds.includes(p.id) ? 'compare-selected' : ''}" data-player-id="${esc(p.id)}" tabindex="0">
               <td><div class="player-cell">
                 <span class="player-photo-wrap">
-                  <img class="player-photo" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+                  <img class="player-photo" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
                   ${p.starter ? '<span class="badge starter">Titular</span>' : ''}
                 </span>
                 <span>
@@ -725,7 +828,7 @@ function renderGameStats() {
         const expanded = state.expandedPlayer === p.id;
         return `
           <div class="form-row" data-player-form="${esc(p.id)}" style="cursor:pointer">
-            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+            <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
             <div><strong>${esc(p.shortName || p.name)}</strong>
               <div class="muted small">toque pra ver jogo a jogo ${expanded ? '<span class="chev open"></span>' : '<span class="chev"></span>'}</div></div>
             <strong>${form.averages.pts} pts · ${form.averages.reb} reb · ${form.averages.ast} ast</strong>
@@ -756,6 +859,7 @@ function renderGameStats() {
       </div>`;
       }).join('')}
     </div>` : '<div class="card"><p class="empty">As estatísticas aparecem quando o jogo começar.</p></div>'}
+    ${d.extrasPending && !formCards ? `<div class="card"><h3>Médias nos últimos 5 jogos</h3>${skeletonCards(1)}</div>` : ''}
     ${formCards}`;
 }
 
@@ -877,7 +981,7 @@ function playerSheetHtml(p) {
   const form = state.gameDetail.playerForm?.[p.id];
   return `
     <div class="sheet-head">
-      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" onerror="this.style.visibility='hidden'" />
+      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" />
       <div>
         <h3>${esc(p.name)}</h3>
         <p class="muted small">${esc(p.teamName || p.teamAbbr)} · ${esc(p.jersey)} · ${esc(POSITION_PT[p.position] || p.position)}${p.starter ? ' · Titular' : ''}${p.active && !p.didNotPlay ? ' · em quadra agora' : ''}</p>
@@ -908,7 +1012,7 @@ function teamSheetHtml(side) {
   const injuries = (d.injuries || []).find((t) => t.team === team.name);
   return `
     <div class="sheet-head">
-      <img class="sheet-logo" src="${esc(team.logo)}" alt="" onerror="this.style.visibility='hidden'" />
+      <img class="sheet-logo" src="${esc(team.logo)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" />
       <div>
         <h3>${esc(team.name)}</h3>
         <p class="muted small">Campanha: ${esc(team.record || '-')} · neste jogo: ${esc(team.score)} pts</p>
@@ -924,7 +1028,7 @@ function teamSheetHtml(side) {
       ${formGroup.players.filter((p) => d.playerForm[p.id]).map((p) => {
         const f = d.playerForm[p.id];
         return `<div class="form-row tappable" data-sheet-player="${esc(p.id)}">
-          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
           <div><strong>${esc(p.shortName || p.name)}</strong><div class="muted small">toque pra abrir a ficha</div></div>
           <strong>${f.averages.pts} pts · ${f.averages.reb} reb · ${f.averages.ast} ast</strong>
         </div>`;
@@ -932,7 +1036,7 @@ function teamSheetHtml(side) {
     ${injuries?.players?.length ? `<h4>Desfalques</h4>
       ${injuries.players.map((p) => `
         <div class="injury-row">
-          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
+          <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />
           <div><strong>${esc(p.name)}</strong><div class="muted small">${esc(p.detail)}</div></div>
           ${statusBadge(p.status)}
         </div>`).join('')}` : ''}
@@ -946,7 +1050,7 @@ function compareSheetHtml(ids) {
     ['PTS', (p) => p.pts], ['REB', (p) => p.reb], ['AST', (p) => p.ast],
     ['STL', (p) => p.stl], ['BLK', (p) => p.blk], ['TO', (p) => p.to], ['+/-', (p) => p.plusMinus]];
   const head = (p) => `<div class="compare-player">
-      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" onerror="this.style.visibility='hidden'" />
+      <img class="sheet-photo" src="${esc(p.headshot)}" alt="" decoding="async" onerror="this.style.visibility='hidden'" />
       <strong>${esc(p.shortName || p.name)}</strong>
       <span class="muted small">${esc(p.teamAbbr)} · ${esc(POSITION_PT[p.position] || p.position)}</span>
     </div>`;
@@ -968,8 +1072,14 @@ function compareSheetHtml(ids) {
     }).join('')}`;
 }
 
+let lastSheetSignature = '';
 function renderSheet(keepScroll) {
   if (!state.sheet || !state.gameDetail) return;
+  if (keepScroll) {
+    const sig = `${state.sheet.type}|${state.sheet.id}|${boxscoreHash(state.gameDetail)}|${Object.keys(state.gameDetail.playerForm || {}).length}|${state.gameDetail.extrasPending ? 1 : 0}`;
+    if (sig === lastSheetSignature) return;
+    lastSheetSignature = sig;
+  } else lastSheetSignature = '';
   const box = $('#sheetContent');
   const sheetEl = $('#sheetBox');
   const scroll = keepScroll ? sheetEl.scrollTop : 0;
@@ -1156,14 +1266,31 @@ $('#sheetBackdrop').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
-/* Fundo com efeito: brilho suave que segue o toque/mouse (só transform
- * via variáveis CSS, com requestAnimationFrame pra não pesar) e pausa
- * das animações quando a aba fica escondida. */
-(function bgGlow() {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+/* Fundo com efeito leve (v5): aparelho fraco ganha versão lite (sem
+ * brilho seguindo o toque, blobs parados), o brilho só atualiza a cada
+ * ~90ms e tudo pausa enquanto a página rola ou a aba está escondida. */
+(function bgFx() {
+  const fraco = (navigator.hardwareConcurrency || 8) <= 4
+    || (navigator.deviceMemory || 8) <= 4;
+  if (fraco) document.body.classList.add('lite');
+  let scrollTimer = null;
+  window.addEventListener('scroll', () => {
+    document.body.classList.add('bg-paused');
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      if (!document.hidden) document.body.classList.remove('bg-paused');
+    }, 160);
+  }, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    document.body.classList.toggle('bg-paused', document.hidden);
+  });
+  if (fraco || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   let raf = null;
+  let ultimo = 0;
   const move = (x, y) => {
-    if (raf) return;
+    const agora = performance.now();
+    if (raf || agora - ultimo < 90) return;
+    ultimo = agora;
     raf = requestAnimationFrame(() => {
       raf = null;
       document.documentElement.style.setProperty('--mx', `${x}px`);
@@ -1172,13 +1299,32 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet
   };
   window.addEventListener('pointermove', (e) => move(e.clientX, e.clientY), { passive: true });
   window.addEventListener('pointerdown', (e) => move(e.clientX, e.clientY), { passive: true });
-  document.addEventListener('visibilitychange', () => {
-    document.body.classList.toggle('bg-paused', document.hidden);
-  });
 }());
 
 loadGames();
 startPolling();
+
+/* Pré-carrega as outras abas em segundo plano (uma por vez, com folga),
+ * pra troca de aba ser instantânea. Só guarda os dados; não muda a tela. */
+(function prefetchTabs() {
+  const jobs = [
+    ['standings', '/api/standings', (d) => { state.standings = d.conferences; }],
+    ['leaders', '/api/leaders', (d) => { state.leaders = d.categories; }],
+    ['injuries', '/api/injuries', (d) => { state.injuries = d.teams; }],
+    ['news', '/api/news', (d) => { state.news = d.articles; }],
+  ];
+  let i = 0;
+  const next = () => {
+    if (i >= jobs.length) return;
+    const [key, path, save] = jobs[i];
+    i += 1;
+    if (state[key]) return next();
+    api(path).then((d) => { if (!state[key]) save(d); }).catch(() => {})
+      .finally(() => setTimeout(next, 600));
+  };
+  if ('requestIdleCallback' in window) requestIdleCallback(() => setTimeout(next, 1200), { timeout: 4000 });
+  else setTimeout(next, 2500);
+}());
 
 /* Presença silenciosa: avisa o servidor que este navegador está com o
  * site aberto, para o admin ver quantos estão online. Não mostra nada

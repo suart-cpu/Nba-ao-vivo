@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
+const zlib = require('zlib');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -38,26 +39,60 @@ function arquivoFront(arquivo) {
   }
   return null;
 }
+/* Compressão gzip (zlib do próprio Node, sem dependência nova):
+ * JSON da API e arquivos estáticos vão bem menores pro celular. */
+const gzipCache = new Map(); // arquivo -> { mtimeMs, size, body }
+function aceitaGzip(req) { return /\bgzip\b/.test(req.headers['accept-encoding'] || ''); }
+app.use((req, res, next) => {
+  res.json = (obj) => {
+    const texto = JSON.stringify(obj);
+    if (aceitaGzip(req) && texto.length > 1024) {
+      const corpo = zlib.gzipSync(texto);
+      res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      return res.send(corpo);
+    }
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    return res.send(texto);
+  };
+  next();
+});
+function servirArquivo(req, res, alvo, arquivo) {
+  const stat = fs.statSync(alvo);
+  const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  // HTML sem cache (atualização aparece na hora); JS/CSS com ?v=N são
+  // imutáveis (o endereço muda a cada versão), sem ?v= cache de 1h.
+  const cacheControl = arquivo.endsWith('.html') ? 'no-cache'
+    : req.query.v ? 'public, max-age=31536000, immutable'
+    : 'public, max-age=3600';
+  res.set({ 'Cache-Control': cacheControl, ETag: etag, Vary: 'Accept-Encoding' });
+  if (req.headers['if-none-match'] === etag) return res.status(304).end();
+  const tipo = arquivo.endsWith('.html') ? 'text/html; charset=utf-8'
+    : arquivo.endsWith('.css') ? 'text/css; charset=utf-8'
+    : 'application/javascript; charset=utf-8';
+  res.set('Content-Type', tipo);
+  if (aceitaGzip(req)) {
+    let hit = gzipCache.get(alvo);
+    if (!hit || hit.mtimeMs !== stat.mtimeMs || hit.size !== stat.size) {
+      hit = { mtimeMs: stat.mtimeMs, size: stat.size, body: zlib.gzipSync(fs.readFileSync(alvo)) };
+      gzipCache.set(alvo, hit);
+    }
+    res.set('Content-Encoding', 'gzip');
+    return res.send(hit.body);
+  }
+  return res.sendFile(alvo);
+}
 for (const arquivo of ['index.html', 'styles.css', 'app.js', 'admin.html']) {
   app.get('/' + arquivo, (req, res, next) => {
     const alvo = arquivoFront(arquivo);
     if (!alvo) return next();
-    // HTML sem cache (para atualização aparecer na hora); JS/CSS com
-    // cache curto e versão no endereço (?v=N) para furar o cache.
-    // A página do admin é só a tela de PIN: os dados vêm de uma rota
-    // separada que exige o PIN, então servir o HTML não expõe nada.
-    res.set('Cache-Control', arquivo.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
-    res.sendFile(alvo);
+    return servirArquivo(req, res, alvo, arquivo);
   });
 }
-// A raiz "/" sempre serve o index.html válido (raiz primeiro). Sem isto,
-// o express.static serviria um public/index.html vazio e a tela ficaria
-// em branco mesmo com os arquivos certos na raiz.
+// A raiz "/" sempre serve o index.html válido (raiz primeiro).
 app.get('/', (req, res, next) => {
   const alvo = arquivoFront('index.html');
   if (!alvo) return next();
-  res.set('Cache-Control', 'no-cache');
-  res.sendFile(alvo);
+  return servirArquivo(req, res, alvo, 'index.html');
 });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', index: false }));
 
@@ -104,7 +139,7 @@ async function fetchJson(url, ttlMs) {
 }
 
 const TTL = {
-  live: 800, // placar e detalhe do jogo: cache de 0,8s (a tela atualiza a cada 1s; requisições iguais simultâneas são juntadas numa só)
+  live: 1200, // placar e detalhe: cache de 1,2s (a tela atualiza a cada 1s; metade das buscas cai no cache e o dado atrasa no máximo ~1s, menos que o atraso da própria ESPN)
   medium: 60 * 1000, // tabela, notícias, desfalques, líderes
   long: 10 * 60 * 1000, // últimos jogos e médias recentes dos jogadores
 };
@@ -543,7 +578,7 @@ async function playerRecentForm(athleteId) {
 // versao: marcador para confirmar que o deploy novo entrou no ar
 // (abrir /api/health e conferir). Subir este arquivo é o que corrige
 // as datas antigas da aba Estatísticas e o visual novo com a tabela estável.
-app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo', versao: 'visual-novo-tabela-v4' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo', versao: 'otimizado-v5' }));
 
 /* ------------------------------------------------------------------ */
 /* Presença online + sistema admin separado (sem banco, sem dados     */
@@ -725,6 +760,104 @@ app.get('/api/games', async (req, res) => {
 });
 
 // Detalhe de um jogo: /api/game/:id
+// Otimização v5: a parte pesada (últimos 5 jogos dos times, médias dos
+// jogadores, notícias traduzidas, confrontos) é montada em segundo plano
+// e fica em cache por 60s. A resposta principal (placar, tabela, lances)
+// volta na hora, sem esperar 14 buscas na ESPN; quando os extras ficam
+// prontos, a próxima atualização de 1s já traz tudo. Com ?lite=1 (abas
+// que não são Lance a lance) vão só as cestas com coordenada da quadra,
+// em vez de todos os lances — payload bem menor a cada segundo.
+const gameExtras = new Map(); // id -> { expiresAt, data, promise }
+const EXTRAS_VAZIO = {
+  seasonSeries: [], lastFive: { home: [], away: [] },
+  playerForm: {}, formPlayers: [], news: [],
+};
+async function montarExtras(id, summary, game, boxscore) {
+  const seasonSeries = (summary?.seasonseries || []).flatMap((x) => x.events || [])
+    .filter((e) => String(e.id) !== id)
+    .map((e) => gameOf(e))
+    .filter((m) => m.status.completed);
+  const newsPromise = translateNews(cleanNews(summary?.news?.articles || summary?.news || []))
+    .catch(() => []);
+  const [homeLastFive, awayLastFive] = await Promise.all([
+    lastFiveGames(game.home.id),
+    lastFiveGames(game.away.id),
+  ]);
+  const form = {};
+  const formPlayers = [];
+  const jobs = [];
+  const addFormPlayer = (player) => {
+    jobs.push(playerRecentForm(player.id).then((f) => { if (f) form[player.id] = f; }).catch(() => {}));
+  };
+  if (boxscore.some((group) => group.athletes.length)) {
+    for (const group of boxscore) {
+      const top = group.athletes
+        .filter((a) => a.id && !a.didNotPlay)
+        .sort((a, b) => b.pts - a.pts)
+        .slice(0, 6);
+      formPlayers.push({
+        team: group.team,
+        players: top.map((pl) => ({ id: pl.id, name: pl.name, shortName: pl.shortName, headshot: pl.headshot })),
+      });
+      top.forEach(addFormPlayer);
+    }
+  } else {
+    try {
+      const leadersUrl = `${ESPN_COMMON}/statistics/byathlete?limit=300&isqualified=true&sort=${encodeURIComponent('offensive.avgPoints:desc')}`;
+      const leadersData = await fetchJson(leadersUrl, TTL.medium);
+      const ABBR_ALIASES = {
+        NY: ['NY', 'NYK'], GS: ['GS', 'GSW'], NO: ['NO', 'NOP'],
+        WSH: ['WSH', 'WAS'], UTAH: ['UTAH', 'UTA'], SA: ['SA', 'SAS'],
+      };
+      for (const team of [game.away, game.home]) {
+        const aliases = ABBR_ALIASES[team.abbr] || [team.abbr];
+        const top = (leadersData?.athletes || [])
+          .map((row) => row.athlete || {})
+          .filter((a) => aliases.includes(a.teamShortName))
+          .slice(0, 6)
+          .map((a) => ({
+            id: String(a.id || ''),
+            name: a.displayName || '',
+            shortName: a.shortName || a.displayName || '',
+            headshot: a.headshot?.href || (a.id ? `https://a.espncdn.com/i/headshots/nba/players/full/${a.id}.png` : ''),
+          }));
+        formPlayers.push({
+          team: { id: team.id, name: team.name, abbr: team.abbr, logo: team.logo },
+          players: top,
+        });
+        top.forEach(addFormPlayer);
+      }
+    } catch { /* sem médias no pré-jogo; o resto continua normal */ }
+  }
+  await Promise.all(jobs);
+  return {
+    seasonSeries,
+    lastFive: { home: homeLastFive, away: awayLastFive },
+    playerForm: form,
+    formPlayers,
+    news: await newsPromise,
+  };
+}
+function extrasDoJogo(id, summary, game, boxscore) {
+  const hit = gameExtras.get(id);
+  if (hit && hit.data && hit.expiresAt > Date.now()) return { data: hit.data, pending: false };
+  if (!hit || !hit.promise) {
+    const promise = montarExtras(id, summary, game, boxscore)
+      .then((data) => {
+        gameExtras.set(id, { data, expiresAt: Date.now() + 60 * 1000 });
+        return data;
+      })
+      .catch(() => {
+        const atual = gameExtras.get(id);
+        if (atual) delete atual.promise;
+        return EXTRAS_VAZIO;
+      });
+    gameExtras.set(id, { ...(hit || {}), promise });
+  }
+  // Enquanto monta (ou renova), devolve o último pronto, se tiver.
+  return { data: hit?.data || EXTRAS_VAZIO, pending: !hit?.data };
+}
+
 app.get('/api/game/:id', async (req, res) => {
   try {
     const id = String(req.params.id).replace(/[^\d]/g, '');
@@ -744,32 +877,37 @@ app.get('/api/game/:id', async (req, res) => {
     game.broadcasts = (headerComp.broadcasts || []).flatMap((b) => b.names || b.media?.shortName || []);
 
     const boxscore = parseBoxscore(summary);
-    // Coordenada do lance na ESPN: x = posição na largura da quadra (0 a 50),
-    // y = distância da linha de fundo da cesta atacada. Valores absurdos
-    // (sentinela) significam "sem coordenada". É o local do evento
-    // (arremesso, rebote, falta), não rastreamento dos jogadores.
-    const playCoordinate = (p) => {
-      const c = p?.coordinate;
+    const playCoordinate = (pl) => {
+      const c = pl?.coordinate;
       if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return null;
       if (c.x < 0 || c.x > 50 || c.y < -5 || c.y > 47) return null;
       return { x: c.x, y: c.y };
     };
     const rawPlays = summary?.plays || [];
-    const plays = rawPlays.slice().reverse().map((p) => ({
-      id: String(p.id || ''),
-      period: p.period?.number || 0,
-      clock: p.clock?.displayValue || '',
-      text: translatePlay(p.text || ''),
-      scoring: Boolean(p.scoringPlay),
-      scoreAway: p.awayScore ?? null,
-      scoreHome: p.homeScore ?? null,
-      teamId: String(p.team?.id || ''),
-      coordinate: playCoordinate(p),
-      playerId: String(p.participants?.[0]?.athlete?.id || ''),
-    }));
+    const mapPlay = (pl) => ({
+      id: String(pl.id || ''),
+      period: pl.period?.number || 0,
+      clock: pl.clock?.displayValue || '',
+      text: translatePlay(pl.text || ''),
+      scoring: Boolean(pl.scoringPlay),
+      scoreAway: pl.awayScore ?? null,
+      scoreHome: pl.homeScore ?? null,
+      teamId: String(pl.team?.id || ''),
+      coordinate: playCoordinate(pl),
+      playerId: String(pl.participants?.[0]?.athlete?.id || ''),
+    });
+    const lite = req.query.lite === '1';
+    let plays;
+    if (lite) {
+      // Só o que a aba Detalhes usa: últimas cestas com coordenada (quadra).
+      plays = [];
+      for (let i = rawPlays.length - 1; i >= 0 && plays.length < 12; i -= 1) {
+        if (rawPlays[i].scoringPlay && playCoordinate(rawPlays[i])) plays.push(mapPlay(rawPlays[i]));
+      }
+    } else {
+      plays = rawPlays.slice().reverse().map(mapPlay);
+    }
 
-    // Jogadores em quadra agora (boxscore marca quem está ativo) e o
-    // último lance com coordenada, para desenhar a quadra na aba Detalhes.
     const onCourtOf = (teamId) => {
       const group = boxscore.find((x) => x.team.id === String(teamId));
       return (group?.athletes || [])
@@ -783,7 +921,7 @@ app.get('/api/game/:id', async (req, res) => {
     for (const group of boxscore) {
       for (const a of group.athletes) if (a.id) nameById.set(a.id, a.shortName || a.name);
     }
-    const lastRaw = [...rawPlays].reverse().find((p) => playCoordinate(p));
+    const lastRaw = [...rawPlays].reverse().find((pl) => playCoordinate(pl));
     const lastPlay = lastRaw ? {
       text: translatePlay(lastRaw.text || ''),
       period: lastRaw.period?.number || 0,
@@ -799,82 +937,18 @@ app.get('/api/game/:id', async (req, res) => {
       lastPlay,
     };
 
-    // Últimos confrontos entre os dois times (série da temporada, já encerrados).
-    const seasonSeries = (summary?.seasonseries || []).flatMap((s) => s.events || [])
-      .filter((e) => String(e.id) !== id)
-      .map((e) => gameOf(e))
-      .filter((m) => m.status.completed);
-
-    const [homeLastFive, awayLastFive] = await Promise.all([
-      lastFiveGames(game.home.id),
-      lastFiveGames(game.away.id),
-    ]);
-
-    // Médias recentes dos principais jogadores de cada time (até 6 por time).
-    // Com o jogo rolando, os principais vêm da tabela de pontuação; antes do
-    // jogo começar, vêm dos maiores pontuadores da temporada de cada time.
-    const form = {};
-    const formPlayers = [];
-    const jobs = [];
-    const addFormPlayer = (team, player) => {
-      jobs.push(playerRecentForm(player.id).then((f) => { if (f) form[player.id] = f; }));
-    };
-    if (boxscore.some((group) => group.athletes.length)) {
-      for (const group of boxscore) {
-        const top = group.athletes
-          .filter((a) => a.id && !a.didNotPlay)
-          .sort((a, b) => b.pts - a.pts)
-          .slice(0, 6);
-        formPlayers.push({
-          team: group.team,
-          players: top.map((p) => ({ id: p.id, name: p.name, shortName: p.shortName, headshot: p.headshot })),
-        });
-        top.forEach((player) => addFormPlayer(group.team, player));
-      }
-    } else {
-      try {
-        const leadersUrl = `${ESPN_COMMON}/statistics/byathlete?limit=300&isqualified=true&sort=${encodeURIComponent('offensive.avgPoints:desc')}`;
-        const leadersData = await fetchJson(leadersUrl, TTL.medium);
-        const ABBR_ALIASES = {
-          NY: ['NY', 'NYK'], GS: ['GS', 'GSW'], NO: ['NO', 'NOP'],
-          WSH: ['WSH', 'WAS'], UTAH: ['UTAH', 'UTA'], SA: ['SA', 'SAS'],
-        };
-        for (const team of [game.away, game.home]) {
-          const aliases = ABBR_ALIASES[team.abbr] || [team.abbr];
-          const top = (leadersData?.athletes || [])
-            .map((row) => row.athlete || {})
-            .filter((a) => aliases.includes(a.teamShortName))
-            .slice(0, 6)
-            .map((a) => ({
-              id: String(a.id || ''),
-              name: a.displayName || '',
-              shortName: a.shortName || a.displayName || '',
-              headshot: a.headshot?.href || (a.id ? `https://a.espncdn.com/i/headshots/nba/players/full/${a.id}.png` : ''),
-            }));
-          formPlayers.push({
-            team: { id: team.id, name: team.name, abbr: team.abbr, logo: team.logo },
-            players: top,
-          });
-          top.forEach((player) => addFormPlayer(team, player));
-        }
-      } catch {
-        // Sem médias recentes no pré-jogo; o resto do detalhe continua normal.
-      }
-    }
-    await Promise.all(jobs);
-
+    const extras = extrasDoJogo(id, summary, game, boxscore);
     res.json({
       game,
       boxscore,
       court,
       teamStats: parseTeamStats(summary),
       plays,
+      playsLite: lite,
+      playsTotal: rawPlays.length,
       injuries: parseGameInjuries(summary),
-      seasonSeries,
-      lastFive: { home: homeLastFive, away: awayLastFive },
-      playerForm: form,
-      formPlayers,
-      news: await translateNews(cleanNews(summary?.news?.articles || summary?.news || [])),
+      ...extras.data,
+      extrasPending: extras.pending,
       updatedAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -884,6 +958,7 @@ app.get('/api/game/:id', async (req, res) => {
 
 // Tabela Leste/Oeste
 app.get('/api/standings', async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=30');
   try {
     const data = await fetchJson(`${ESPN_V2}/standings`, TTL.medium);
     const conferences = (data?.children || []).map((conf) => ({
@@ -914,6 +989,7 @@ app.get('/api/standings', async (req, res) => {
 
 // Líderes da temporada (pontos, rebotes, assistências, roubos, tocos)
 app.get('/api/leaders', async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=30');
   try {
     const wanted = [
       { name: 'pointsPerGame', label: 'Pontos por jogo', sort: 'offensive.avgPoints', category: 'offensive', stat: 'avgPoints' },
@@ -950,6 +1026,7 @@ app.get('/api/leaders', async (req, res) => {
 
 // Notícias em português
 app.get('/api/news', async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=30');
   try {
     let data = await fetchJson(`${ESPN}/news?lang=pt&region=br&limit=30`, TTL.medium);
     let articles = cleanNews(data?.articles || []);
@@ -966,6 +1043,7 @@ app.get('/api/news', async (req, res) => {
 
 // Desfalques da liga inteira
 app.get('/api/injuries', async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=30');
   try {
     const data = await fetchJson(`${ESPN}/injuries`, TTL.medium);
     res.json({ teams: parseInjuries(data), updatedAt: new Date().toISOString() });
@@ -984,6 +1062,22 @@ app.get('*', (req, res) => {
   res.set('Cache-Control', 'no-cache');
   res.sendFile(alvo);
 });
+
+/* Cache quente: tabela, líderes, notícias e desfalques são buscados na
+ * ESPN ao ligar e renovados a cada 45s, pra primeira troca de aba já
+ * responder da memória, sem esperar a rede. */
+const LEADER_SORTS = ['offensive.avgPoints', 'general.avgRebounds', 'offensive.avgAssists', 'defensive.avgSteals', 'defensive.avgBlocks'];
+async function aquecerCache() {
+  const urls = [
+    `${ESPN_V2}/standings`,
+    `${ESPN}/news?lang=pt&region=br&limit=30`,
+    `${ESPN}/injuries`,
+    ...LEADER_SORTS.map((sort) => `${ESPN_COMMON}/statistics/byathlete?limit=10&isqualified=true&sort=${encodeURIComponent(`${sort}:desc`)}`),
+  ];
+  await Promise.allSettled(urls.map((url) => fetchJson(url, TTL.medium)));
+}
+aquecerCache().catch(() => {});
+setInterval(() => aquecerCache().catch(() => {}), 45 * 1000).unref();
 
 app.listen(PORT, () => {
   console.log(`NBA Ao Vivo rodando na porta ${PORT}`);
