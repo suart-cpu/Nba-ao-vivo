@@ -6,9 +6,13 @@
  * do repositório ou na pasta public/, os dois jeitos funcionam) e rotas
  * /api/* que buscam os dados públicos da ESPN com cache curto, para
  * vários amigos poderem acessar ao mesmo tempo sem estourar limite de
- * requisições. Sem banco de dados e sem nenhuma chave/senha.
+ * requisições. Sem banco de dados. O site público não usa senha; só a
+ * página separada do admin (/admin.html) pede o PIN definido na
+ * variável de ambiente ADMIN_PIN. A presença online guarda só IDs
+ * anônimos em memória por alguns segundos, sem dado pessoal.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -21,6 +25,7 @@ const ESPN_V2 = 'https://site.web.api.espn.com/apis/v2/sports/basketball/nba';
 const ESPN_COMMON = 'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba';
 
 app.disable('x-powered-by');
+app.use(express.json({ limit: '1kb' }));
 // Front-end na raiz do repositório (sem pasta) ou na pasta public/:
 // os dois jeitos funcionam, para facilitar subir pelo celular.
 // Arquivo vazio/quase vazio (ex.: criado sem conteúdo pelo editor do
@@ -33,13 +38,15 @@ function arquivoFront(arquivo) {
   }
   return null;
 }
-for (const arquivo of ['index.html', 'styles.css', 'app.js']) {
+for (const arquivo of ['index.html', 'styles.css', 'app.js', 'admin.html']) {
   app.get('/' + arquivo, (req, res, next) => {
     const alvo = arquivoFront(arquivo);
     if (!alvo) return next();
     // HTML sem cache (para atualização aparecer na hora); JS/CSS com
     // cache curto e versão no endereço (?v=N) para furar o cache.
-    res.set('Cache-Control', arquivo === 'index.html' ? 'no-cache' : 'public, max-age=3600');
+    // A página do admin é só a tela de PIN: os dados vêm de uma rota
+    // separada que exige o PIN, então servir o HTML não expõe nada.
+    res.set('Cache-Control', arquivo.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
     res.sendFile(alvo);
   });
 }
@@ -448,8 +455,8 @@ async function lastFiveGames(teamId) {
     const events = data?.events || [];
     return events
       .filter((e) => e.competitions?.[0]?.status?.type?.completed)
-      .slice(-5)
-      .reverse()
+      .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+      .slice(0, 5)
       .map((e) => {
         const g = gameOf(e);
         const mine = g.home.id === String(teamId) ? g.home : g.away;
@@ -485,10 +492,18 @@ async function playerRecentForm(athleteId) {
     };
     const rows = [];
     for (const season of data?.seasonTypes || []) {
+      // Fora a pré-temporada: as médias são dos jogos oficiais recentes.
+      // A ESPN manda os jogos do mais recente pro mais antigo, agrupados
+      // por mês (dezembro, novembro, outubro...) e com a pré-temporada no
+      // fim da lista — pegar os "últimos 5" da lista trazia outubro.
+      const seasonName = `${season.displayName || ''} ${season.name || ''}`;
+      if (/preseason|pré-temporada|pre-temporada/i.test(seasonName)) continue;
       for (const cat of season.categories || []) {
+        if (/preseason|pré-temporada|pre-temporada/i.test(cat.displayName || cat.name || '')) continue;
         for (const ev of cat.events || []) {
           const stats = ev.stats || [];
           rows.push({
+            eventId: String(ev.eventId || ''),
             date: ev.eventDate || data?.events?.[ev.eventId]?.gameDate || '',
             opponent: data?.events?.[ev.eventId]?.opponent?.abbreviation || '',
             result: data?.events?.[ev.eventId]?.gameResult || '',
@@ -500,7 +515,20 @@ async function playerRecentForm(athleteId) {
         }
       }
     }
-    const last = rows.filter((r) => r.min > 0).slice(-5).reverse();
+    // 5 jogos oficiais mais recentes, do mais recente pro mais antigo,
+    // ordenando pela data de verdade (sem confiar na ordem da ESPN),
+    // sem repetir o mesmo jogo e sem jogo futuro/sem minutos.
+    const seen = new Set();
+    const last = rows
+      .filter((r) => {
+        const when = Date.parse(r.date);
+        if (!Number.isFinite(when) || when > Date.now() || r.min <= 0) return false;
+        if (r.eventId && seen.has(r.eventId)) return false;
+        if (r.eventId) seen.add(r.eventId);
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+      .slice(0, 5);
     if (!last.length) return null;
     const avg = (key) => Math.round((last.reduce((sum, r) => sum + r[key], 0) / last.length) * 10) / 10;
     return { games: last, averages: { pts: avg('pts'), reb: avg('reb'), ast: avg('ast') } };
@@ -512,7 +540,173 @@ async function playerRecentForm(athleteId) {
 /* ------------------------------------------------------------------ */
 /* Rotas da API                                                        */
 /* ------------------------------------------------------------------ */
-app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo' }));
+// versao: marcador para confirmar que o deploy novo entrou no ar
+// (abrir /api/health e conferir). Subir este arquivo é o que corrige
+// as datas antigas da aba Estatísticas.
+app.get('/api/health', (req, res) => res.json({ ok: true, app: 'nba-ao-vivo', versao: 'datas-corrigidas-v3' }));
+
+/* ------------------------------------------------------------------ */
+/* Presença online + sistema admin separado (sem banco, sem dados     */
+/* pessoais)                                                           */
+/* ------------------------------------------------------------------ */
+// Cada navegador gera um ID aleatório e anônimo (guardado no próprio
+// navegador) e manda um ping silencioso a cada 10 segundos. O servidor
+// guarda em memória só esse ID, os horários e o aparelho/navegador de
+// forma genérica (ex.: "Celular Android · Chrome"): quem não pinga há
+// mais de 30 segundos sai da conta de online. Não guarda nome, IP,
+// localização nem qualquer dado pessoal, e o site público não mostra
+// contador nenhum. Quem vê os números é só o admin, na página separada
+// /admin.html, protegida pelo PIN da variável de ambiente ADMIN_PIN.
+// Como é memória, tudo zera quando o Render dorme ou reinicia.
+const PRESENCE_WINDOW_MS = Math.min(
+  5 * 60 * 1000,
+  Math.max(1000, Number(process.env.PRESENCE_WINDOW_MS) || 30 * 1000),
+);
+const onlineVisitors = new Map(); // id anônimo -> { firstSeen, lastSeen, device }
+const MAX_ONLINE_TRACKED = 10000;
+const MAX_RECENT_ACCESSES = 100;
+const recentAccesses = []; // { at, code, device } — mais novo primeiro
+
+// "Hoje" no fuso de Manaus, para o total de acessos do dia virar à
+// meia-noite de lá, não no fuso do servidor do Render.
+function manausDayKey(now = Date.now()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Manaus', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(now));
+}
+let accessDay = manausDayKey();
+const visitorsToday = new Set(); // ids anônimos vistos hoje
+let entrancesToday = 0; // entradas de hoje (voltar depois de sair conta de novo)
+
+function rollAccessDay(now = Date.now()) {
+  const today = manausDayKey(now);
+  if (today !== accessDay) {
+    accessDay = today;
+    visitorsToday.clear();
+    entrancesToday = 0;
+  }
+}
+
+function pruneOnline(now = Date.now()) {
+  for (const [id, visitor] of onlineVisitors) {
+    if (now - visitor.lastSeen > PRESENCE_WINDOW_MS) onlineVisitors.delete(id);
+  }
+  return onlineVisitors.size;
+}
+// Limpeza periódica para a memória não guardar IDs velhos à toa.
+setInterval(() => pruneOnline(), 30 * 1000).unref();
+
+// Aparelho/navegador de forma genérica, a partir do User-Agent. Não
+// identifica a pessoa: é só "Celular Android · Chrome" e afins.
+function deviceLabel(userAgent) {
+  const ua = String(userAgent || '');
+  let device = 'Aparelho desconhecido';
+  if (/iPhone/i.test(ua)) device = 'iPhone';
+  else if (/iPad/i.test(ua)) device = 'iPad';
+  else if (/Android/i.test(ua)) device = /Mobile/i.test(ua) ? 'Celular Android' : 'Tablet Android';
+  else if (/Windows/i.test(ua)) device = 'Computador Windows';
+  else if (/Macintosh|Mac OS/i.test(ua)) device = 'Computador Mac';
+  else if (/Linux/i.test(ua)) device = 'Computador Linux';
+  let browser = '';
+  if (/SamsungBrowser/i.test(ua)) browser = 'Samsung Internet';
+  else if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/CriOS|Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+  return browser ? `${device} · ${browser}` : device;
+}
+
+// Ping silencioso do site público. A resposta não traz contagem
+// nenhuma: o contador não é público, é só do admin.
+app.post('/api/presence', (req, res) => {
+  const id = typeof req.body?.id === 'string' ? req.body.id : '';
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(id)) {
+    return res.status(400).json({ error: 'ID de visitante inválido.' });
+  }
+  const now = Date.now();
+  rollAccessDay(now);
+  pruneOnline(now); // limpa expirados antes de registrar
+  const known = onlineVisitors.get(id);
+  if (known || onlineVisitors.size < MAX_ONLINE_TRACKED) {
+    const device = deviceLabel(req.get('user-agent'));
+    if (!known) {
+      // Entrada nova: primeira vez, ou voltou depois de ficar offline.
+      entrancesToday += 1;
+      recentAccesses.unshift({
+        at: new Date(now).toISOString(),
+        code: id.slice(-4).toUpperCase(),
+        device,
+      });
+      if (recentAccesses.length > MAX_RECENT_ACCESSES) recentAccesses.length = MAX_RECENT_ACCESSES;
+    }
+    visitorsToday.add(id);
+    onlineVisitors.set(id, {
+      firstSeen: known?.firstSeen || now,
+      lastSeen: now,
+      // Um ping sem aparelho identificável não apaga o já conhecido.
+      device: device === 'Aparelho desconhecido' && known?.device ? known.device : device,
+    });
+  }
+  res.set('Cache-Control', 'no-store');
+  return res.json({ ok: true });
+});
+
+/* Admin: PIN definido na variável de ambiente ADMIN_PIN do Render.
+ * Sem ADMIN_PIN definido, o admin fica desligado e nenhum dado é
+ * mostrado — não existe PIN padrão no código (o repositório é público,
+ * então um PIN padrão seria conhecido por qualquer pessoa). */
+const ADMIN_PIN = String(process.env.ADMIN_PIN || '').trim();
+let adminFailures = []; // horários das tentativas erradas recentes
+
+function pinMatches(candidate) {
+  const given = Buffer.from(String(candidate || ''));
+  const expected = Buffer.from(ADMIN_PIN);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+function requireAdmin(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  if (ADMIN_PIN.length < 4) {
+    return res.status(503).json({
+      error: 'Admin desligado: defina a variável ADMIN_PIN (um PIN de pelo menos 4 dígitos) no Render e faça um novo deploy.',
+      code: 'admin_not_configured',
+    });
+  }
+  const now = Date.now();
+  adminFailures = adminFailures.filter((at) => now - at < 10 * 60 * 1000);
+  if (adminFailures.length >= 10) {
+    return res.status(429).json({ error: 'Muitas tentativas erradas. Espera alguns minutos e tenta de novo.' });
+  }
+  if (!pinMatches(req.get('x-admin-pin'))) {
+    adminFailures.push(now);
+    return res.status(401).json({ error: 'PIN incorreto.' });
+  }
+  return next();
+}
+
+// Números do admin: online agora, acessos de hoje e últimos acessos.
+app.get('/api/admin/stats', requireAdmin, (req, res) => {
+  const now = Date.now();
+  rollAccessDay(now);
+  const online = [...onlineVisitors.entries()]
+    .filter(([, visitor]) => now - visitor.lastSeen <= PRESENCE_WINDOW_MS)
+    .sort((a, b) => b[1].lastSeen - a[1].lastSeen)
+    .map(([id, visitor]) => ({
+      code: id.slice(-4).toUpperCase(),
+      device: visitor.device,
+      since: new Date(visitor.firstSeen).toISOString(),
+      lastSeen: new Date(visitor.lastSeen).toISOString(),
+    }));
+  res.json({
+    onlineNow: online.length,
+    visitorsToday: visitorsToday.size,
+    entrancesToday,
+    online,
+    recentAccesses,
+    updatedAt: new Date(now).toISOString(),
+  });
+});
 
 // Jogos de um dia: /api/games?date=YYYYMMDD (sem date = hoje)
 app.get('/api/games', async (req, res) => {
@@ -779,6 +973,9 @@ app.get('/api/injuries', async (req, res) => {
     res.status(502).json({ error: 'Não consegui buscar os desfalques agora.' });
   }
 });
+
+// Rota /api/* desconhecida é erro de verdade, não a página principal.
+app.use('/api', (req, res) => res.status(404).json({ error: 'Rota não encontrada.' }));
 
 // Qualquer outra rota devolve a página principal (site de página única).
 app.get('*', (req, res) => {

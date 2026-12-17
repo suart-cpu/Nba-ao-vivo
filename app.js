@@ -43,7 +43,7 @@ async function api(path) {
 function markUpdated(iso) {
   const el = $('#updatedAt');
   if (!iso) return;
-  const time = new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const time = new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'America/Manaus' });
   el.textContent = `atualizado às ${time} · tempo real`;
 }
 
@@ -60,11 +60,12 @@ function formatDateTime(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleString('pt-BR', {
     day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+    timeZone: 'America/Manaus',
   });
 }
 function formatTime(iso) {
   if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Manaus' });
 }
 
 const STATUS_PT = { Out: 'Fora', Doubtful: 'Dúvida', Questionable: 'Dúvida', Probable: 'Provável', 'Day-To-Day': 'Dia a dia' };
@@ -78,7 +79,7 @@ function gameStatusText(game) {
   const s = game.status;
   if (s.state === 'in') {
     const period = s.period > 4 ? `Prorrogação ${s.period - 4}` : `${s.period}º quarto`;
-    return `<span class="live">● AO VIVO · ${esc(period)} · ${esc(s.clock)}</span>`;
+    return `<span class="live"><span class="live-dot-sm"></span>AO VIVO · ${esc(period)} · ${esc(s.clock)}</span>`;
   }
   if (s.state === 'post') return 'Encerrado';
   return `Hoje às ${formatTime(game.date)}`;
@@ -113,21 +114,36 @@ function teamRow(team, game) {
   const finished = game.status.state === 'post';
   const loser = finished && !team.winner;
   return `
-    <div class="team-row ${loser ? 'loser' : ''}">
+    <div class="team-row ${loser ? 'loser' : ''} ${finished && team.winner ? 'winner' : ''}">
       <img src="${esc(team.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
       <div class="team-name">${esc(team.name)}<small>${esc(team.record)}</small></div>
       <div class="team-score">${game.status.state === 'pre' ? '' : esc(team.score)}</div>
     </div>`;
 }
 
+let lastGamesSignature = '';
+let lastGamesDay = null;
+const lastScores = new Map();
 function renderGames() {
   const box = $('#gamesList');
   if (!state.games.length) {
-    box.innerHTML = '<p class="empty">Nenhum jogo da NBA nesse dia.</p>';
+    if (lastGamesSignature !== 'empty') box.innerHTML = '<p class="empty">Nenhum jogo da NBA nesse dia.</p>';
+    lastGamesSignature = 'empty';
     return;
   }
-  box.innerHTML = state.games.map((game) => `
-    <button class="game-card" data-game-id="${esc(game.id)}">
+  // Polling de 1s: se nada mudou, não reconstrói a lista (sem piscar).
+  const signature = JSON.stringify(state.games);
+  if (signature === lastGamesSignature) return;
+  const dayChanged = lastGamesDay !== state.dayOffset;
+  lastGamesSignature = signature;
+  lastGamesDay = state.dayOffset;
+  box.innerHTML = state.games.map((game, i) => {
+    const scoreKey = `${game.away.score}-${game.home.score}`;
+    const changed = lastScores.has(game.id) && lastScores.get(game.id) !== scoreKey
+      && game.status.state === 'in';
+    lastScores.set(game.id, scoreKey);
+    return `
+    <button class="game-card state-${esc(game.status.state)}${dayChanged ? ' enter' : ''}${changed ? ' score-flash' : ''}" style="--i:${Math.min(i, 8)}" data-game-id="${esc(game.id)}">
       <div class="game-meta">
         <span>${gameStatusText(game)}</span>
         <span>${esc(game.broadcasts.join(' · '))}</span>
@@ -135,7 +151,8 @@ function renderGames() {
       ${teamRow(game.away, game)}
       ${teamRow(game.home, game)}
       ${game.venue ? `<div class="muted small" style="margin-top:8px">${esc(game.venue)}</div>` : ''}
-    </button>`).join('');
+    </button>`;
+  }).join('');
   box.querySelectorAll('[data-game-id]').forEach((card) => {
     card.addEventListener('click', () => openGame(card.dataset.gameId));
   });
@@ -201,9 +218,9 @@ function renderLeaders() {
     <div class="card">
       <h2>Líderes · ${esc(LEADER_LABELS[cat.name] || cat.label)}</h2>
       ${cat.leaders.map((l, i) => `
-        <div class="leader-row">
+        <div class="leader-row rank-${i + 1}">
           <img class="avatar" src="${esc(l.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
-          <div><strong>${i + 1}. ${esc(l.name)}</strong><div class="muted small">${esc(l.team)}</div></div>
+          <div><strong><span class="rank-badge">${i + 1}</span>${esc(l.name)}</strong><div class="muted small">${esc(l.team)}</div></div>
           <strong>${esc(l.value)}</strong>
         </div>`).join('')}
     </div>`).join('') || '<p class="empty">Líderes indisponíveis agora.</p>';
@@ -572,7 +589,7 @@ function renderScoreTable() {
   const sortValue = (p) => state.sortKey === 'rating' ? (p.rating ?? -1) : p[state.sortKey];
   players.sort((a, b) => sortValue(b) - sortValue(a));
 
-  const head = (key, label) => `<th class="sortable ${state.sortKey === key ? 'active' : ''}" data-sort="${key}">${label}${state.sortKey === key ? ' ▾' : ''}</th>`;
+  const head = (key, label) => `<th class="sortable ${state.sortKey === key ? 'active' : ''}" data-sort="${key}">${label}${state.sortKey === key ? ' <span class="sort-arrow"></span>' : ''}</th>`;
   const detailedHead = state.detailed
     ? '<th>MIN</th><th>FG</th><th>3PT</th><th>FT</th><th>TO</th><th>STL</th><th>BLK</th><th>+/-</th>' : '';
   const detailedCells = (p) => state.detailed
@@ -650,7 +667,7 @@ function renderGameStats() {
           <div class="form-row" data-player-form="${esc(p.id)}" style="cursor:pointer">
             <img class="avatar" src="${esc(p.headshot)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
             <div><strong>${esc(p.shortName || p.name)}</strong>
-              <div class="muted small">toque pra ver jogo a jogo</div></div>
+              <div class="muted small">toque pra ver jogo a jogo ${expanded ? '<span class="chev open"></span>' : '<span class="chev"></span>'}</div></div>
             <strong>${form.averages.pts} pts · ${form.averages.reb} reb · ${form.averages.ast} ast</strong>
           </div>
           ${expanded ? form.games.map((m) => `
@@ -665,11 +682,19 @@ function renderGameStats() {
     ${keys.length ? `<div class="card">
       <h3>Comparação dos times</h3>
       <div class="compare-row"><span class="left">${esc(g.away.abbr)}</span><span class="label"></span><span class="right">${esc(g.home.abbr)}</span></div>
-      ${keys.map((k) => `<div class="compare-row">
-        <span class="left">${esc(a[k] ?? '-')}</span>
-        <span class="label">${esc(TEAM_STAT_LABELS[k])}</span>
-        <span class="right">${esc(h[k] ?? '-')}</span>
-      </div>`).join('')}
+      ${keys.map((k) => {
+        const num = (v) => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? Math.abs(n) : 0; };
+        const total = num(a[k]) + num(h[k]);
+        const leftPct = total ? Math.round((num(a[k]) / total) * 100) : 50;
+        return `<div class="compare-block">
+        <div class="compare-row">
+          <span class="left">${esc(a[k] ?? '-')}</span>
+          <span class="label">${esc(TEAM_STAT_LABELS[k])}</span>
+          <span class="right">${esc(h[k] ?? '-')}</span>
+        </div>
+        <div class="compare-bars" aria-hidden="true"><span style="width:${leftPct}%"></span></div>
+      </div>`;
+      }).join('')}
     </div>` : '<div class="card"><p class="empty">As estatísticas aparecem quando o jogo começar.</p></div>'}
     ${formCards}`;
 }
